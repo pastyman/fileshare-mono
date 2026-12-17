@@ -152,6 +152,16 @@ function projectToPath(path, lon, lat, preferT) {
   return best;
 }
 
+function disableDynamicEnvMaps(tileset) {
+  // Dynamic env maps sync lighting through skyAtmosphere/globe; with
+  // globe:false that path throws setDynamicLighting is not a function.
+  try {
+    if (tileset.environmentMapManager) tileset.environmentMapManager.enabled = false;
+  } catch {
+    /* ignore */
+  }
+}
+
 async function ensureTileset(viewer, creds) {
   if (creds.google) {
     Cesium.GoogleMaps.defaultApiKey = creds.google;
@@ -164,6 +174,7 @@ async function ensureTileset(viewer, creds) {
   try {
     const tileset = await Cesium.createGooglePhotorealistic3DTileset();
     viewer.scene.primitives.add(tileset);
+    disableDynamicEnvMaps(tileset);
     return { tileset, label: 'Google Photorealistic 3D Tiles (streamed)' };
   } catch (err) {
     console.warn('createGooglePhotorealistic3DTileset failed:', err);
@@ -174,6 +185,7 @@ async function ensureTileset(viewer, creds) {
     try {
       const tileset = await Cesium.Cesium3DTileset.fromIonAssetId(2275207);
       viewer.scene.primitives.add(tileset);
+      disableDynamicEnvMaps(tileset);
       return { tileset, label: 'Cesium ion Photorealistic 3D Tiles (streamed)' };
     } catch (err) {
       console.warn('Ion asset 2275207 failed:', err);
@@ -243,6 +255,8 @@ async function runDrive(track, creds) {
   const path = pathFromTrack(track);
   if (path.pts.length < 2 || path.length < 10) fail('Route path too short.');
 
+  // globe:false is required for global Photorealistic 3D Tiles — keeping a
+  // hidden globe + skyAtmosphere triggers setDynamicLighting crashes.
   const viewer = new Cesium.Viewer('cesiumContainer', {
     animation: false,
     timeline: false,
@@ -254,13 +268,23 @@ async function runDrive(track, creds) {
     fullscreenButton: false,
     infoBox: false,
     selectionIndicator: false,
-    terrain: undefined,
+    terrain: false,
+    globe: false,
     skyBox: false,
-    skyAtmosphere: true,
+    skyAtmosphere: false,
+    baseLayer: false,
   });
-  viewer.scene.globe.show = false;
   viewer.scene.backgroundColor = Cesium.Color.fromCssColorString('#6f93a8');
   viewer.shadows = false;
+  viewer.scene.fog.enabled = false;
+  if (viewer.scene.atmosphere) {
+    try {
+      viewer.scene.atmosphere.dynamicLighting = Cesium.DynamicAtmosphereLightingType?.OFF
+        ?? 0;
+    } catch {
+      /* older Cesium */
+    }
+  }
 
   const { label } = await ensureTileset(viewer, creds);
   document.getElementById('attribBar').textContent =
