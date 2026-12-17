@@ -372,71 +372,70 @@ async function runDrive(track, creds) {
   modeLine.textContent = `${label} · ${(track.length_m / 1000).toFixed(2)} km OSM path`;
 
   // --- ONE SOURCE OF TRUTH: photoreal 3D Tiles height ---
-  // OSM = XY route only. DEM seeds rays / filters canopy — it does NOT
-  // set drive Z. Trees are rejected: (1) ignore hits above the road band,
-  // (2) pick lowest remaining hit (asphalt under overhang when present),
-  // (3) lateral probes, (4) path lower-quartile + max-step smoother.
-  const ROAD_CLEARANCE_M = 0.12;
-  const SEED_OFFSET = 45; // ray seed only (not drive elev)
-  const ROAD_BAND_BELOW = 14; // accept tile hits down to seed−this
-  const ROAD_BAND_ABOVE = 3; // hits above seed+this ≈ canopy — discard
-  const SPIKE_M = 1.6; // vs local lower-quartile
-  const MAX_STEP_M = 1.1; // max climb per path sample (blocks tree jumps)
+  // OSM = XY only. Track + car Z = top of tile road surface (first drill
+  // hit in the road band). Never Math.min into the underside. Trees are
+  // outside the band / spike-nulled. Smooth must not pull below the sample.
+  const ROAD_CLEARANCE_M = 0.08;
+  const LINE_EPS_M = 0.05; // z-fight only — visually "on" the asphalt
+  const SEED_OFFSET = 45;
+  const ROAD_BAND_BELOW = 14;
+  const ROAD_BAND_ABOVE = 3.5;
+  const SPIKE_M = 1.8;
   const LATERAL_M = 2.6;
 
   for (const p of path.pts) {
-    p.dem = p.elev; // seed / canopy filter only
+    p.dem = p.elev;
     p.elev = null;
+    p.mesh = null; // measured tile road top (if any)
   }
 
   const _ray = new Cesium.Ray();
   const _dir = new Cesium.Cartesian3();
-  const _scratchHits = [];
 
-  function drillHeights(lon, lat, seedH) {
+  function drillHeightsNearToFar(lon, lat, seedH) {
     const above = Cesium.Cartesian3.fromDegrees(lon, lat, seedH + 120);
     const below = Cesium.Cartesian3.fromDegrees(lon, lat, seedH - 40);
     Cesium.Cartesian3.subtract(below, above, _dir);
     Cesium.Cartesian3.normalize(_dir, _dir);
     _ray.origin = above;
     _ray.direction = _dir;
-    _scratchHits.length = 0;
+    const out = [];
     try {
       const hits = viewer.scene.drillPickFromRay?.(_ray, 28) || [];
       for (const hit of hits) {
         if (!hit?.position) continue;
         const h = Cesium.Cartographic.fromCartesian(hit.position).height;
-        if (!Number.isFinite(h)) continue;
-        _scratchHits.push(h);
+        if (Number.isFinite(h)) out.push(h);
       }
     } catch {
       /* ignore */
     }
-    return _scratchHits.slice();
+    return out; // nearest → farthest
   }
 
-  /** Tile asphalt height only — canopy-only columns return null. */
-  function sampleTileRoadHeight(lon, lat, seedH, normalE, normalN) {
+  /** Top of asphalt at lon/lat (not underside, not canopy). */
+  function sampleTileRoadTop(lon, lat, seedH, normalE, normalN) {
     const mLat = 111320;
     const mLon = 111320 * Math.cos(Cesium.Math.toRadians(lat));
     const probes = [[lon, lat]];
     if (normalE != null && normalN != null) {
-      for (const s of [LATERAL_M, -LATERAL_M, LATERAL_M * 0.5, -LATERAL_M * 0.5]) {
+      for (const s of [LATERAL_M, -LATERAL_M, LATERAL_M * 0.55, -LATERAL_M * 0.55]) {
         probes.push([lon + (normalE * s) / mLon, lat + (normalN * s) / mLat]);
       }
     }
     const bandLo = seedH - ROAD_BAND_BELOW;
     const bandHi = seedH + ROAD_BAND_ABOVE;
-    let best = null;
+    const tops = [];
     for (const [plo, pla] of probes) {
-      const hs = drillHeights(plo, pla, seedH);
-      // Keep only road-band hits; drop tree tops / roofs
-      const roadHits = hs.filter((h) => h >= bandLo && h <= bandHi);
-      if (!roadHits.length) continue;
-      const lo = Math.min(...roadHits);
-      if (best == null || lo < best) best = lo;
+      const hs = drillHeightsNearToFar(plo, pla, seedH);
+      // First hit in road band = visible road top (skip canopy above band)
+      const top = hs.find((h) => h >= bandLo && h <= bandHi);
+      if (top != null) tops.push(top);
     }
-    return best; // null ⇒ overhang with no asphalt in mesh → interpolate
+    if (!tops.length) return null;
+    tops.sort((a, b) => a - b);
+    // Median of probe tops — on the surface, not under a lone low junk hit
+    return tops[Math.floor(tops.length / 2)];
   }
 
   function pathNormals(i) {
@@ -485,34 +484,38 @@ async function runDrive(track, creds) {
   }
 
   async function settlePathOntoTiles() {
-    modeLine.textContent = `${label} · locking height to photoreal tiles…`;
+    modeLine.textContent = `${label} · draping track onto photoreal road…`;
     const n = path.pts.length;
-    const raw = new Array(n).fill(null);
-    const stepCam = Math.max(1, Math.floor(n / 16));
+    const stepCam = Math.max(1, Math.floor(n / 18));
 
-    for (let i = 0; i < n; i++) {
-      const p = path.pts[i];
-      const seed = p.dem + SEED_OFFSET;
-      if (i % stepCam === 0) {
-        viewer.camera.setView({
-          destination: Cesium.Cartesian3.fromDegrees(p.lon, p.lat, seed + 200),
-          orientation: {
-            heading: 0,
-            pitch: Cesium.Math.toRadians(-90),
-            roll: 0,
-          },
-        });
-        for (let f = 0; f < 6; f++) {
-          await new Promise((r) => requestAnimationFrame(r));
+    // Two passes so tiles that streamed in late still get sampled
+    for (let pass = 0; pass < 2; pass++) {
+      for (let i = 0; i < n; i++) {
+        const p = path.pts[i];
+        const seed = p.dem + SEED_OFFSET;
+        if (i % stepCam === 0) {
+          viewer.camera.setView({
+            destination: Cesium.Cartesian3.fromDegrees(p.lon, p.lat, seed + 200),
+            orientation: {
+              heading: 0,
+              pitch: Cesium.Math.toRadians(-90),
+              roll: 0,
+            },
+          });
+          for (let f = 0; f < 5; f++) {
+            await new Promise((r) => requestAnimationFrame(r));
+          }
         }
+        const { normalE, normalN } = pathNormals(i);
+        const top = sampleTileRoadTop(p.lon, p.lat, seed, normalE, normalN);
+        if (top != null) p.mesh = top;
       }
-      const { normalE, normalN } = pathNormals(i);
-      raw[i] = sampleTileRoadHeight(p.lon, p.lat, seed, normalE, normalN);
     }
 
+    const raw = path.pts.map((p) => p.mesh);
     const hitCount = raw.reduce((nHit, h) => nHit + (h != null ? 1 : 0), 0);
 
-    // Pass 1: drop residual spikes vs local lower-quartile (trees that snuck in)
+    // Drop canopy that sneaked into the band (spike vs local median)
     const win = 10;
     for (let i = 0; i < n; i++) {
       if (raw[i] == null) continue;
@@ -524,8 +527,11 @@ async function runDrive(track, creds) {
       }
       if (vals.length < 3) continue;
       vals.sort((a, b) => a - b);
-      const q25 = vals[Math.max(0, Math.floor(vals.length * 0.25))];
-      if (raw[i] > q25 + SPIKE_M) raw[i] = null; // tree — gap-fill from asphalt neighbors
+      const med = vals[Math.floor(vals.length / 2)];
+      if (raw[i] > med + SPIKE_M) {
+        raw[i] = null;
+        path.pts[i].mesh = null;
+      }
     }
 
     fillNulls(raw);
@@ -533,26 +539,15 @@ async function runDrive(track, creds) {
       if (raw[i] == null) raw[i] = path.pts[i].dem + SEED_OFFSET;
     }
 
-    // Pass 2: hard cap climb rate so a lone canopy hit can't make a ramp
-    const cleaned = raw.slice();
-    for (let i = 1; i < n; i++) {
-      const maxUp = cleaned[i - 1] + MAX_STEP_M;
-      const maxDn = cleaned[i - 1] - MAX_STEP_M * 1.4;
-      if (cleaned[i] > maxUp) cleaned[i] = maxUp;
-      if (cleaned[i] < maxDn) cleaned[i] = maxDn;
-    }
-    // Reverse pass keeps the lower envelope (road) when forward pass climbed a stump
-    for (let i = n - 2; i >= 0; i--) {
-      const maxUp = cleaned[i + 1] + MAX_STEP_M;
-      if (cleaned[i] > maxUp) cleaned[i] = maxUp;
-    }
-
-    // Pass 3: light smooth — car and yellow line share this Z
+    // Tiny smooth, then snap back up to measured mesh — never under the road
     for (let i = 0; i < n; i++) {
-      const a = cleaned[Math.max(0, i - 1)];
-      const b = cleaned[i];
-      const c = cleaned[Math.min(n - 1, i + 1)];
-      path.pts[i].elev = (a + b * 2 + c) * 0.25;
+      const a = raw[Math.max(0, i - 1)];
+      const b = raw[i];
+      const c = raw[Math.min(n - 1, i + 1)];
+      let elev = (a + b * 2 + c) * 0.25;
+      const mesh = path.pts[i].mesh;
+      if (mesh != null && elev < mesh) elev = mesh;
+      path.pts[i].elev = elev;
     }
 
     return hitCount;
@@ -560,17 +555,20 @@ async function runDrive(track, creds) {
 
   const tileHits = await settlePathOntoTiles();
   modeLine.textContent =
-    `${label} · ${(track.length_m / 1000).toFixed(2)} km · height=tiles (${tileHits}/${path.pts.length}) · trees filtered · OSM=XY`;
+    `${label} · ${(track.length_m / 1000).toFixed(2)} km · on-road tiles (${tileHits}/${path.pts.length}) · trees filtered`;
   document.getElementById('attribBar').textContent =
-    `Imagery: ${label} · Height: photoreal tiles (trees filtered) · OSM route XY · Cesium`;
+    `Imagery: ${label} · Track draped on photoreal road (trees filtered) · OSM XY · Cesium`;
 
+  const lineColor = Cesium.Color.fromCssColorString('#e8ff47');
   viewer.entities.add({
     polyline: {
       positions: path.pts.map((p) =>
-        Cesium.Cartesian3.fromDegrees(p.lon, p.lat, p.elev + 0.06),
+        Cesium.Cartesian3.fromDegrees(p.lon, p.lat, p.elev + LINE_EPS_M),
       ),
       width: 4,
-      material: Cesium.Color.fromCssColorString('#e8ff47').withAlpha(0.75),
+      material: lineColor.withAlpha(0.85),
+      // If precision still dips a hair under, keep the line visible on top
+      depthFailMaterial: lineColor.withAlpha(0.55),
       clampToGround: false,
     },
   });
