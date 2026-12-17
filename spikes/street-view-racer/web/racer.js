@@ -177,7 +177,7 @@ function buildMiterRibbon(halfW, yLift = 0.08) {
         offset = n0.multiplyScalar(halfW);
       } else {
         m.normalize();
-        const dot = THREE.MathUtils.clamp(n0.dot(m), 0.55, 1); // cap miter
+        const dot = THREE.MathUtils.clamp(n0.dot(m), 0.72, 1); // hard-cap miter (no long spikes)
         offset = m.multiplyScalar(halfW / dot);
       }
     }
@@ -325,64 +325,55 @@ function buildTerrain() {
 }
 scene.add(buildTerrain());
 
-/** Sidewalk + raised kerbs attached to the mitered road edge (no gap). */
+/** Sidewalk + kerbs using the same miter offsets as the asphalt ribbon. */
 function buildRoadShoulders() {
   const kerbMat = new THREE.MeshStandardMaterial({ color: 0xff5a2e, roughness: 0.55, metalness: 0.08 });
   const walkMat = new THREE.MeshStandardMaterial({ color: 0xb0b4ab, roughness: 0.92, metalness: 0 });
   const group = new THREE.Group();
-  const edgeL = ribbon.left;
-  const edgeR = ribbon.right;
 
-  function buildSide(edgePts, kerbW, walkW) {
-    const n = edgePts.length;
-    const dirs = [];
-    for (let i = 0; i < n; i++) {
-      const outward = edgePts[i].clone().sub(centerline[i]).setY(0);
-      if (outward.lengthSq() < 1e-8) dirs.push(new THREE.Vector3(1, 0, 0));
-      else dirs.push(outward.normalize());
+  const roadEdge = buildMiterRibbon(halfWidth, 0);
+  const kerbEdge = buildMiterRibbon(halfWidth + 0.7, 0);
+  const walkEdge = buildMiterRibbon(halfWidth + 0.7 + 2.2, 0);
+
+  function bandBetween(innerEdge, outerEdge, topLift, thickness, mat, useLeft) {
+    const inner = useLeft ? innerEdge.left : innerEdge.right;
+    const outer = useLeft ? outerEdge.left : outerEdge.right;
+    const n = inner.length;
+    const v = []; const idx = [];
+    const push = (a, b, c, d) => {
+      const base = v.length / 3;
+      for (const p of [a, b, c, d]) v.push(p.x, p.y, p.z);
+      idx.push(base, base + 2, base + 1, base + 1, base + 2, base + 3);
+    };
+    for (let i = 0; i < n - 1; i++) {
+      // Outer verts follow terrain so wide miters never float as slabs
+      const yIn0 = centerline[i].y + topLift;
+      const yIn1 = centerline[i + 1].y + topLift;
+      const yOut0 = Math.max(terrainHeight(outer[i].x, outer[i].z) + 0.04, yIn0 - 0.2);
+      const yOut1 = Math.max(terrainHeight(outer[i + 1].x, outer[i + 1].z) + 0.04, yIn1 - 0.2);
+      const a = new THREE.Vector3(inner[i].x, yIn0, inner[i].z);
+      const b = new THREE.Vector3(outer[i].x, yOut0, outer[i].z);
+      const c = new THREE.Vector3(inner[i + 1].x, yIn1, inner[i + 1].z);
+      const d = new THREE.Vector3(outer[i + 1].x, yOut1, outer[i + 1].z);
+      push(a, b, c, d);
+      const a2 = a.clone(); a2.y -= thickness;
+      const b2 = b.clone(); b2.y = Math.min(b.y - thickness, terrainHeight(b.x, b.z) - 0.02);
+      const c2 = c.clone(); c2.y -= thickness;
+      const d2 = d.clone(); d2.y = Math.min(d.y - thickness, terrainHeight(d.x, d.z) - 0.02);
+      push(b, b2, d, d2);
+      push(a2, a, c2, c);
     }
-
-    function makeBand(startPts, width, topLift, thickness, mat) {
-      const v = []; const idx = [];
-      const push = (a, b, c, d) => {
-        const base = v.length / 3;
-        for (const p of [a, b, c, d]) v.push(p.x, p.y, p.z);
-        idx.push(base, base + 2, base + 1, base + 1, base + 2, base + 3);
-      };
-      const outerPts = [];
-      for (let i = 0; i < n; i++) {
-        outerPts.push(startPts[i].clone().addScaledVector(dirs[i], width));
-      }
-      for (let i = 0; i < n - 1; i++) {
-        const y0 = centerline[i].y + topLift;
-        const y1 = centerline[i + 1].y + topLift;
-        const a = new THREE.Vector3(startPts[i].x, y0, startPts[i].z);
-        const b = new THREE.Vector3(outerPts[i].x, y0, outerPts[i].z);
-        const c = new THREE.Vector3(startPts[i + 1].x, y1, startPts[i + 1].z);
-        const d = new THREE.Vector3(outerPts[i + 1].x, y1, outerPts[i + 1].z);
-        push(a, b, c, d);
-        const a2 = a.clone(); a2.y -= thickness;
-        const b2 = b.clone(); b2.y -= thickness;
-        const c2 = c.clone(); c2.y -= thickness;
-        const d2 = d.clone(); d2.y -= thickness;
-        push(b, b2, d, d2); // outer wall
-        push(a2, a, c2, c); // inner wall
-      }
-      const g = new THREE.BufferGeometry();
-      g.setAttribute('position', new THREE.Float32BufferAttribute(v, 3));
-      g.setIndex(idx);
-      g.computeVertexNormals();
-      group.add(new THREE.Mesh(g, mat));
-      return outerPts;
-    }
-
-    // Road top is centerline.y + 0.05; kerb sits clearly above it
-    const kerbOuter = makeBand(edgePts, kerbW, 0.28, 0.28, kerbMat);
-    makeBand(kerbOuter, walkW, 0.16, 0.18, walkMat);
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute(v, 3));
+    g.setIndex(idx);
+    g.computeVertexNormals();
+    group.add(new THREE.Mesh(g, mat));
   }
 
-  buildSide(edgeL, 0.65, 2.4);
-  buildSide(edgeR, 0.65, 2.4);
+  for (const left of [true, false]) {
+    bandBetween(roadEdge, kerbEdge, 0.28, 0.28, kerbMat, left);
+    bandBetween(kerbEdge, walkEdge, 0.16, 0.18, walkMat, left);
+  }
   scene.add(group);
 }
 buildRoadShoulders();
