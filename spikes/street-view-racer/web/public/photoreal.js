@@ -364,156 +364,120 @@ async function runDrive(track, creds) {
 
   const { label, tileset } = await ensureTileset(viewer, creds);
   document.getElementById('attribBar').textContent =
-    `Imagery: ${label} · Drive path: © OpenStreetMap · Collision: OSM+DEM (not tiles) · Cesium`;
+    `Imagery: ${label} · Road elev: OSM path + DEM (trees/buildings ignored) · Cesium`;
   modeLine.textContent = `${label} · ${(track.length_m / 1000).toFixed(2)} km OSM path`;
 
-  // --- Road-only height (ignore trees/roofs) ---
-  // Photoreal clamp hits the first surface from above = often canopy.
-  // Rule: DEM+geoid is the road prior; only accept mesh hits within a few
-  // metres of that prior. Then take a rolling MINIMUM (road envelope).
-  const ROAD_CLEARANCE_M = 0.35;
-  const GEOID_SEED = 45;
-  const MAX_ABOVE_ROAD_M = 2.5; // taller = tree/roof, reject
-  const MAX_BELOW_ROAD_M = 6;
+  // --- HARD RULE: road elevation only ---
+  // Road  = OSM centerline (identity) + Open-Meteo DEM grade (no trees).
+  // Tiles = photoreal DSM (trees/buildings/roofs) — visuals ONLY.
+  // Never drive on clampToHeight / sampleHeight from the tileset.
+  const ROAD_CLEARANCE_M = 0.4;
+  const GEOID_FALLBACK = 45; // UK-ish ellipsoid − MSL
+
   for (const p of path.pts) {
     p.dem = p.elev;
-    p.elev = p.dem + GEOID_SEED;
   }
 
-  function roadPrior(p) {
-    return p.dem + GEOID_SEED;
-  }
-
-  function acceptRoadHeight(h, prior) {
-    return Number.isFinite(h)
-      && h <= prior + MAX_ABOVE_ROAD_M
-      && h >= prior - MAX_BELOW_ROAD_M;
-  }
-
-  function roadEnvelopeSmooth(pts) {
-    const n = pts.length;
-    if (n < 3) return;
-    const raw = pts.map((p) => p.elev);
-    // Lower envelope along the route — road sits under canopy spikes
-    const eroded = new Array(n);
-    const win = 6;
-    for (let i = 0; i < n; i++) {
-      let m = raw[i];
-      for (let j = Math.max(0, i - win); j <= Math.min(n - 1, i + win); j++) {
-        if (raw[j] < m) m = raw[j];
-      }
-      eroded[i] = m;
-    }
-    for (let i = 0; i < n; i++) {
-      const a = eroded[Math.max(0, i - 1)];
-      const b = eroded[i];
-      const c = eroded[Math.min(n - 1, i + 1)];
-      // Never climb back above the road prior + slack
-      const prior = roadPrior(pts[i]);
-      pts[i].elev = Math.min(prior + MAX_ABOVE_ROAD_M, (a + b * 2 + c) * 0.25);
-    }
-  }
-
-  async function warmTilesAlongRoute() {
-    modeLine.textContent = `${label} · loading tiles along route…`;
-    const step = Math.max(1, Math.floor(path.pts.length / 12));
+  async function warmTilesForView() {
+    modeLine.textContent = `${label} · loading photoreal scenery…`;
+    const step = Math.max(1, Math.floor(path.pts.length / 10));
     for (let i = 0; i < path.pts.length; i += step) {
       const p = path.pts[i];
       viewer.camera.setView({
-        destination: Cesium.Cartesian3.fromDegrees(p.lon, p.lat, roadPrior(p) + 200),
+        destination: Cesium.Cartesian3.fromDegrees(
+          p.lon,
+          p.lat,
+          p.dem + GEOID_FALLBACK + 220,
+        ),
         orientation: {
           heading: 0,
           pitch: Cesium.Math.toRadians(-90),
           roll: 0,
         },
       });
-      for (let f = 0; f < 8; f++) {
+      for (let f = 0; f < 6; f++) {
         await new Promise((r) => requestAnimationFrame(r));
       }
     }
-    await Promise.race([
-      new Promise((resolve) => {
-        if (!tileset?.allTilesLoaded) {
-          resolve();
-          return;
-        }
-        const remove = tileset.allTilesLoaded.addEventListener(() => {
-          remove();
-          resolve();
-        });
-      }),
-      new Promise((r) => setTimeout(r, 2000)),
-    ]);
   }
 
-  async function snapPathToRoadOnly() {
-    modeLine.textContent = `${label} · snapping to road (rejecting trees)…`;
-    const BATCH = 24;
-    let roadHits = 0;
-    let rejected = 0;
-    for (let start = 0; start < path.pts.length; start += BATCH) {
-      const end = Math.min(path.pts.length, start + BATCH);
-      const mid = path.pts[Math.floor((start + end) / 2)];
+  // One constant ellipsoid offset from DEM. Use low percentile of mesh−DEM
+  // samples so tree tops do not inflate the offset; then discard mesh heights.
+  async function calibrateGeoidOffset() {
+    const offs = [];
+    const step = Math.max(1, Math.floor(path.pts.length / 24));
+    const probes = [];
+    const dems = [];
+    for (let i = 0; i < path.pts.length; i += step) {
+      const p = path.pts[i];
+      dems.push(p.dem);
+      probes.push(Cesium.Cartesian3.fromDegrees(
+        p.lon,
+        p.lat,
+        p.dem + GEOID_FALLBACK + 100,
+      ));
+    }
+    try {
+      const mid = path.pts[Math.floor(path.pts.length / 2)];
       viewer.camera.setView({
         destination: Cesium.Cartesian3.fromDegrees(
           mid.lon,
           mid.lat,
-          roadPrior(mid) + 160,
+          mid.dem + GEOID_FALLBACK + 250,
         ),
         orientation: {
           heading: 0,
-          pitch: Cesium.Math.toRadians(-88),
+          pitch: Cesium.Math.toRadians(-90),
           roll: 0,
         },
       });
-      for (let f = 0; f < 6; f++) {
+      for (let f = 0; f < 12; f++) {
         await new Promise((r) => requestAnimationFrame(r));
       }
-
-      // Probe from just above the road prior so canopy is less dominant,
-      // and keep the pick volume narrow (road centerline only).
-      const probes = [];
-      for (let i = start; i < end; i++) {
-        const p = path.pts[i];
-        probes.push(Cesium.Cartesian3.fromDegrees(
-          p.lon,
-          p.lat,
-          roadPrior(p) + 8,
-        ));
+      const clamped = await viewer.scene.clampToHeightMostDetailed(probes, undefined, 0.05);
+      for (let k = 0; k < clamped.length; k++) {
+        if (!clamped[k]) continue;
+        const h = Cesium.Cartographic.fromCartesian(clamped[k]).height;
+        if (!Number.isFinite(h)) continue;
+        offs.push(h - dems[k]);
       }
-      try {
-        const clamped = await viewer.scene.clampToHeightMostDetailed(probes, undefined, 0.05);
-        for (let i = 0; i < clamped.length; i++) {
-          const p = path.pts[start + i];
-          const prior = roadPrior(p);
-          p.elev = prior;
-          if (!clamped[i]) continue;
-          const h = Cesium.Cartographic.fromCartesian(clamped[i]).height;
-          if (acceptRoadHeight(h, prior)) {
-            p.elev = h;
-            roadHits += 1;
-          } else {
-            rejected += 1;
-          }
-        }
-      } catch (err) {
-        console.warn('clamp batch failed', start, err);
-      }
+    } catch (err) {
+      console.warn('geoid calibrate skipped:', err);
     }
-    roadEnvelopeSmooth(path.pts);
-    return { roadHits, rejected };
+    if (offs.length < 5) return GEOID_FALLBACK;
+    offs.sort((a, b) => a - b);
+    // Low percentile ≈ bare road / ground under canopy bias
+    const p10 = offs[Math.max(0, Math.floor(offs.length * 0.1))];
+    return Math.min(52, Math.max(38, p10));
   }
 
-  await warmTilesAlongRoute();
-  const { roadHits, rejected } = await snapPathToRoadOnly();
-  modeLine.textContent =
-    `${label} · ${(track.length_m / 1000).toFixed(2)} km · road hits ${roadHits}, trees ignored ${rejected}`;
+  function applyRoadDemElevations(ellipsoidOffsetM) {
+    for (const p of path.pts) {
+      // Smooth DEM grade slightly for driving, still road-only
+      p.elev = p.dem + ellipsoidOffsetM;
+    }
+    const n = path.pts.length;
+    if (n < 3) return;
+    const raw = path.pts.map((p) => p.elev);
+    for (let i = 0; i < n; i++) {
+      const a = raw[Math.max(0, i - 1)];
+      const b = raw[i];
+      const c = raw[Math.min(n - 1, i + 1)];
+      path.pts[i].elev = (a + b * 2 + c) * 0.25;
+    }
+  }
 
-  // Yellow ribbon uses the SAME snapped elevations as the car (one surface)
+  await warmTilesForView();
+  const geoidN = await calibrateGeoidOffset();
+  applyRoadDemElevations(geoidN);
+  modeLine.textContent =
+    `${label} · ${(track.length_m / 1000).toFixed(2)} km · road=OSM+DEM (+${geoidN.toFixed(1)}m) · tiles visual only`;
+
+  // Yellow ribbon shares the DEM road profile (not tile DSM / trees)
   viewer.entities.add({
     polyline: {
       positions: path.pts.map((p) =>
-        Cesium.Cartesian3.fromDegrees(p.lon, p.lat, p.elev + 0.2),
+        Cesium.Cartesian3.fromDegrees(p.lon, p.lat, p.elev + 0.15),
       ),
       width: 4,
       material: Cesium.Color.fromCssColorString('#e8ff47').withAlpha(0.75),
@@ -695,7 +659,7 @@ async function runDrive(track, creds) {
     const proj = projectToPath(path, lon, lat, progress);
     if (proj) {
       progress = proj.t;
-      // Rule: stay on calibrated road elev only (no live tile picks)
+      // HARD RULE: OSM+DEM road elev only — never tile/tree DSM
       elev = roadElevAtPath(proj);
       const wallHit = Math.abs(proj.lateral) > driveHalf;
       if (wallHit) {
