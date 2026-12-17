@@ -12,8 +12,11 @@ function fail(msg) {
 }
 
 const keys = new Set();
+let restartQueued = false;
 addEventListener('keydown', (e) => {
+  if (e.repeat) return;
   keys.add(e.code);
+  if (e.code === 'KeyR') restartQueued = true;
   if (['Space', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.code)) e.preventDefault();
 });
 addEventListener('keyup', (e) => keys.delete(e.code));
@@ -118,7 +121,10 @@ function frame(now) {
   const dt = Math.min(0.05, (now - last) / 1000);
   last = now;
 
-  if (keys.has('KeyR')) reset();
+  if (restartQueued) {
+    restartQueued = false;
+    reset();
+  }
 
   const throttle = (keys.has('KeyW') || keys.has('ArrowUp') ? 1 : 0)
     - (keys.has('KeyS') || keys.has('ArrowDown') ? 1 : 0);
