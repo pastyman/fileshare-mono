@@ -364,17 +364,18 @@ async function runDrive(track, creds) {
 
   const { label, tileset } = await ensureTileset(viewer, creds);
   document.getElementById('attribBar').textContent =
-    `Imagery: ${label} · Road elev: lowest mesh in road band (trees ignored) · Cesium`;
+    `Imagery: ${label} · Road elev: OSM+DEM grade (no tile/tree heights) · Cesium`;
   modeLine.textContent = `${label} · ${(track.length_m / 1000).toFixed(2)} km OSM path`;
 
-  // --- Stick to ROAD surface, not canopy ---
-  // Photoreal tiles are a DSM: drill picks return trees then road.
-  // Road = LOWEST hit whose height is near DEM+geoid (plausible road band).
-  // Anything taller in that column is a tree/roof and is ignored.
-  const ROAD_CLEARANCE_M = 0.12;
-  const GEOID_SEED = 42;
-  const BAND_LO = 30; // dem + this … dem + BAND_HI = allowed road ellipsoid band
-  const BAND_HI = 46;
+  // --- HARD RULE: never put mesh/DSM height on the drive path ---
+  // Photoreal tiles are a canopy DSM. Overhanging trees often have no road
+  // geometry under them in the mesh, so per-point clamp/drill spikes into
+  // foliage (yellow-line tree jump). Path elev = DEM + one ellipsoid offset,
+  // calibrated only from a tight cluster of clear-road probes.
+  const ROAD_CLEARANCE_M = 0.08;
+  const GEOID_SEED = 40;
+  const BAND_LO = 28;
+  const BAND_HI = 50;
 
   for (const p of path.pts) {
     p.dem = p.elev;
@@ -384,92 +385,92 @@ async function runDrive(track, creds) {
   const _ray = new Cesium.Ray();
   const _dir = new Cesium.Cartesian3();
 
-  function lowestRoadHit(lon, lat, dem) {
+  function lowestHitInBand(lon, lat, dem) {
     const bandLo = dem + BAND_LO;
     const bandHi = dem + BAND_HI;
-    const above = Cesium.Cartesian3.fromDegrees(lon, lat, dem + 90);
+    const above = Cesium.Cartesian3.fromDegrees(lon, lat, dem + 95);
     const below = Cesium.Cartesian3.fromDegrees(lon, lat, dem + 5);
     Cesium.Cartesian3.subtract(below, above, _dir);
     Cesium.Cartesian3.normalize(_dir, _dir);
     _ray.origin = above;
     _ray.direction = _dir;
-
-    let roadH = null;
+    let best = null;
     try {
-      const hits = viewer.scene.drillPickFromRay?.(_ray, 16) || [];
+      const hits = viewer.scene.drillPickFromRay?.(_ray, 20) || [];
       for (const hit of hits) {
         if (!hit?.position) continue;
         const h = Cesium.Cartographic.fromCartesian(hit.position).height;
-        if (!Number.isFinite(h)) continue;
-        if (h < bandLo || h > bandHi) continue; // skip underground junk & canopy/roofs
-        if (roadH == null || h < roadH) roadH = h;
+        if (!Number.isFinite(h) || h < bandLo || h > bandHi) continue;
+        if (best == null || h < best) best = h;
       }
     } catch {
       /* ignore */
     }
-    return roadH;
+    return best;
   }
 
-  async function settlePathOntoRoad() {
-    modeLine.textContent = `${label} · settling onto road surface…`;
-    let hits = 0;
-    const stepCam = Math.max(1, Math.floor(path.pts.length / 14));
-    for (let i = 0; i < path.pts.length; i++) {
+  async function calibrateGeoidOffset() {
+    modeLine.textContent = `${label} · calibrating road height (ignoring trees)…`;
+    const offs = [];
+    const step = Math.max(1, Math.floor(path.pts.length / 36));
+    for (let i = 0; i < path.pts.length; i += step) {
       const p = path.pts[i];
-      if (i % stepCam === 0) {
-        viewer.camera.setView({
-          destination: Cesium.Cartesian3.fromDegrees(
-            p.lon,
-            p.lat,
-            p.dem + GEOID_SEED + 180,
-          ),
-          orientation: {
-            heading: 0,
-            pitch: Cesium.Math.toRadians(-90),
-            roll: 0,
-          },
-        });
-        for (let f = 0; f < 5; f++) {
-          await new Promise((r) => requestAnimationFrame(r));
-        }
+      viewer.camera.setView({
+        destination: Cesium.Cartesian3.fromDegrees(
+          p.lon,
+          p.lat,
+          p.dem + GEOID_SEED + 200,
+        ),
+        orientation: {
+          heading: 0,
+          pitch: Cesium.Math.toRadians(-90),
+          roll: 0,
+        },
+      });
+      for (let f = 0; f < 6; f++) {
+        await new Promise((r) => requestAnimationFrame(r));
       }
-      const h = lowestRoadHit(p.lon, p.lat, p.dem);
-      if (h != null) {
-        p.elev = h;
-        hits += 1;
-      } else {
-        p.elev = p.dem + GEOID_SEED;
-      }
+      const h = lowestHitInBand(p.lon, p.lat, p.dem);
+      if (h != null) offs.push(h - p.dem);
     }
-    // Fill gaps / smooth while staying on the lower envelope (road)
+    if (offs.length < 6) return GEOID_SEED;
+    offs.sort((a, b) => a - b);
+    // Low cluster ≈ bare asphalt. Anything much higher is canopy/roof.
+    const p20 = offs[Math.max(0, Math.floor(offs.length * 0.2))];
+    const clean = offs.filter((o) => o >= p20 - 1.5 && o <= p20 + 2.5);
+    const pool = clean.length >= 4
+      ? clean
+      : offs.slice(0, Math.max(4, Math.ceil(offs.length * 0.35)));
+    const mid = pool[Math.floor(pool.length / 2)];
+    return Math.min(48, Math.max(32, mid));
+  }
+
+  function applyDemRoadProfile(geoidM) {
+    for (const p of path.pts) {
+      p.elev = p.dem + geoidM;
+    }
     const n = path.pts.length;
+    if (n < 3) return;
     const raw = path.pts.map((p) => p.elev);
     for (let i = 0; i < n; i++) {
-      const lo = Math.max(0, i - 3);
-      const hi = Math.min(n - 1, i + 3);
-      let m = raw[i];
-      for (let j = lo; j <= hi; j++) {
-        if (raw[j] < m) m = raw[j];
-      }
-      path.pts[i].elev = m;
+      const a = raw[Math.max(0, i - 2)];
+      const b = raw[Math.max(0, i - 1)];
+      const c = raw[i];
+      const d = raw[Math.min(n - 1, i + 1)];
+      const e = raw[Math.min(n - 1, i + 2)];
+      path.pts[i].elev = (a + b * 2 + c * 3 + d * 2 + e) / 9;
     }
-    for (let i = 0; i < n; i++) {
-      const a = path.pts[Math.max(0, i - 1)].elev;
-      const b = path.pts[i].elev;
-      const c = path.pts[Math.min(n - 1, i + 1)].elev;
-      path.pts[i].elev = (a + b * 2 + c) * 0.25;
-    }
-    return hits;
   }
 
-  const roadHits = await settlePathOntoRoad();
+  const geoidN = await calibrateGeoidOffset();
+  applyDemRoadProfile(geoidN);
   modeLine.textContent =
-    `${label} · ${(track.length_m / 1000).toFixed(2)} km · on-road ${roadHits}/${path.pts.length} (trees excluded)`;
+    `${label} · ${(track.length_m / 1000).toFixed(2)} km · road=OSM+DEM (+${geoidN.toFixed(1)}m) · trees ignored`;
 
   viewer.entities.add({
     polyline: {
       positions: path.pts.map((p) =>
-        Cesium.Cartesian3.fromDegrees(p.lon, p.lat, p.elev + 0.08),
+        Cesium.Cartesian3.fromDegrees(p.lon, p.lat, p.elev + 0.05),
       ),
       width: 4,
       material: Cesium.Color.fromCssColorString('#e8ff47').withAlpha(0.75),
@@ -651,7 +652,7 @@ async function runDrive(track, creds) {
     const proj = projectToPath(path, lon, lat, progress);
     if (proj) {
       progress = proj.t;
-      // Path elev was settled to lowest tile hit in the road band (trees excluded)
+      // DEM road profile only — never tile/tree DSM
       elev = roadElevAtPath(proj);
       const wallHit = Math.abs(proj.lateral) > driveHalf;
       if (wallHit) {
