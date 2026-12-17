@@ -338,25 +338,25 @@ function buildRoadShoulders() {
 
   for (let i = 1; i < centerline.length - 1; i += 2) {
     const p = centerline[i];
-    const tan = centerline[i + 1].clone().sub(centerline[i - 1]).setY(0);
-    if (tan.lengthSq() < 1e-8) continue;
-    tan.normalize();
+    const t0 = centerline[i].clone().sub(centerline[i - 1]).setY(0).normalize();
+    const t1 = centerline[i + 1].clone().sub(centerline[i]).setY(0).normalize();
+    // Skip sharp corners — discrete props look scattered there
+    if (t0.dot(t1) < 0.55) continue;
+    const tan = t0.clone().add(t1).normalize();
     const n = new THREE.Vector3(-tan.z, 0, tan.x);
     const yaw = Math.atan2(tan.x, tan.z);
 
     for (const side of [-1, 1]) {
-      // Kerb stone flush to asphalt edge, sitting on terrain
-      const kx = p.x + n.x * side * (halfWidth + 0.22);
-      const kz = p.z + n.z * side * (halfWidth + 0.22);
+      const kx = p.x + n.x * side * (halfWidth + 0.08);
+      const kz = p.z + n.z * side * (halfWidth + 0.08);
       const ky = Math.max(p.y + 0.05, terrainHeight(kx, kz)) + 0.14;
       const kerb = new THREE.Mesh(kerbGeo, kerbMat);
       kerb.position.set(kx, ky, kz);
       kerb.rotation.y = yaw;
       group.add(kerb);
 
-      // Sidewalk plate just beyond kerb
-      const wx = p.x + n.x * side * (halfWidth + 1.45);
-      const wz = p.z + n.z * side * (halfWidth + 1.45);
+      const wx = p.x + n.x * side * (halfWidth + 1.25);
+      const wz = p.z + n.z * side * (halfWidth + 1.25);
       const wy = terrainHeight(wx, wz) + 0.06;
       const walk = new THREE.Mesh(walkGeo, walkMat);
       walk.position.set(wx, wy, wz);
