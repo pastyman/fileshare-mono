@@ -336,7 +336,7 @@ function buildRoadShoulders() {
   const kerbGeo = new THREE.BoxGeometry(0.45, 0.28, 1.85);
   const walkGeo = new THREE.BoxGeometry(2.1, 0.1, 1.85);
 
-  for (let i = 1; i < centerline.length - 1; i += 1) {
+  for (let i = 1; i < centerline.length - 1; i += 2) {
     const p = centerline[i];
     const tan = centerline[i + 1].clone().sub(centerline[i - 1]).setY(0);
     if (tan.lengthSq() < 1e-8) continue;
