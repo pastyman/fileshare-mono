@@ -1,0 +1,144 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Street View Racer — Photoreal drive</title>
+  <link rel="stylesheet" href="https://cesium.com/downloads/cesiumjs/releases/1.125/Build/Cesium/Widgets/widgets.css" />
+  <style>
+    :root {
+      --ink: #f2efe6; --muted: #a8b0a4; --panel: rgba(10,14,12,0.82);
+      --line: rgba(242,239,230,0.14); --accent: #e8ff47; --warn: #ff6b4a;
+    }
+    * { box-sizing: border-box; }
+    html, body { margin: 0; height: 100%; overflow: hidden; background: #07100c; color: var(--ink);
+      font-family: "Trebuchet MS", "Gill Sans", "Segoe UI", sans-serif; }
+    #cesiumContainer { position: absolute; inset: 0; }
+    .cesium-viewer-bottom { display: none !important; } /* we show our own attrib strip */
+    #top {
+      position: fixed; inset: 16px 16px auto 16px; z-index: 10;
+      display: flex; gap: 12px; flex-wrap: wrap; pointer-events: none;
+    }
+    .panel {
+      pointer-events: auto; background: var(--panel); backdrop-filter: blur(10px);
+      border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px;
+    }
+    #brand { max-width: 360px; }
+    .eyebrow { font-size: 11px; letter-spacing: 0.14em; text-transform: uppercase;
+      color: var(--accent); font-weight: 700; margin-bottom: 4px; }
+    h1 { margin: 0; font-size: 18px; }
+    #brand p { margin: 6px 0 0; color: var(--muted); font-size: 12px; line-height: 1.4; }
+    #brand a { color: var(--accent); }
+    #stats {
+      margin-left: auto; display: grid; grid-template-columns: repeat(3, auto); gap: 16px;
+      font-family: "Courier New", monospace;
+    }
+    #stats .label { display: block; font-size: 10px; color: var(--muted); letter-spacing: 0.08em;
+      text-transform: uppercase; font-family: "Trebuchet MS", sans-serif; }
+    #stats .val { font-size: 22px; font-weight: 700; }
+    #stats .val small { font-size: 12px; color: var(--muted); }
+    #hint {
+      position: fixed; left: 16px; bottom: 40px; z-index: 10; font-size: 12px; color: var(--muted);
+      pointer-events: none;
+    }
+    #hint kbd {
+      display: inline-block; padding: 1px 5px; border-radius: 4px; border: 1px solid var(--line);
+      background: rgba(255,255,255,0.06); font-family: "Courier New", monospace; font-size: 11px; color: var(--ink);
+    }
+    #camBadge {
+      position: fixed; left: 16px; bottom: 68px; z-index: 10; font-size: 11px; letter-spacing: 0.1em;
+      text-transform: uppercase; color: var(--accent); background: var(--panel);
+      border: 1px solid var(--line); border-radius: 8px; padding: 6px 10px; pointer-events: none;
+    }
+    #attribBar {
+      position: fixed; left: 0; right: 0; bottom: 0; z-index: 10;
+      padding: 4px 10px; font-size: 10px; color: #c8cfc8; background: rgba(0,0,0,0.65);
+    }
+    #offtrack {
+      position: fixed; left: 50%; top: 26%; transform: translateX(-50%); z-index: 12;
+      display: none; font-family: "Courier New", monospace; font-weight: 700;
+      letter-spacing: 0.12em; color: var(--warn); font-size: 14px;
+    }
+    #countdown {
+      position: fixed; inset: 0; display: flex; align-items: center; justify-content: center;
+      z-index: 20; pointer-events: none; font-family: "Courier New", monospace;
+      font-size: 96px; font-weight: 700; color: var(--accent); opacity: 0;
+      text-shadow: 0 8px 40px rgba(0,0,0,0.45);
+    }
+    #gate {
+      position: fixed; inset: 0; z-index: 30; display: none; align-items: center; justify-content: center;
+      background: rgba(7,16,12,0.92); padding: 24px;
+    }
+    #gate .panel { width: min(440px, 100%); }
+    #gate label { display: block; font-size: 12px; color: var(--muted); margin: 12px 0 4px; }
+    #gate input {
+      width: 100%; padding: 10px 12px; border-radius: 8px; border: 1px solid var(--line);
+      background: rgba(0,0,0,0.35); color: var(--ink); font: inherit;
+    }
+    #gate .row { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 14px; }
+    #gate button {
+      appearance: none; border: 1px solid var(--line); background: rgba(255,255,255,0.06);
+      color: var(--ink); border-radius: 8px; padding: 8px 12px; font: inherit; cursor: pointer;
+    }
+    #gate button.primary { background: var(--accent); color: #07100c; border-color: transparent; font-weight: 700; }
+    #gate .note { font-size: 11px; color: var(--muted); margin-top: 12px; line-height: 1.4; }
+    #err {
+      position: fixed; inset: 0; display: none; align-items: center; justify-content: center;
+      z-index: 40; background: #07100c; padding: 24px; text-align: center; flex-direction: column; gap: 12px;
+    }
+    #err a { color: var(--accent); }
+  </style>
+</head>
+<body>
+  <div id="cesiumContainer"></div>
+  <div id="top">
+    <div class="panel" id="brand">
+      <div class="eyebrow">Street View Racer · photoreal</div>
+      <h1 id="trackTitle">Loading…</h1>
+      <p id="modeLine">OSM route · streamed 3D Tiles · baked collision path</p>
+      <p><a href="./index.html">← Plan route</a> · <a href="./drive.html" id="lowPolyLink">Low-poly drive</a></p>
+    </div>
+    <div class="panel" id="stats">
+      <div><span class="label">Speed</span><span class="val"><span id="spd">0</span><small>km/h</small></span></div>
+      <div><span class="label">Lap</span><span class="val" id="lap">—.—</span></div>
+      <div><span class="label">Best</span><span class="val" id="best">—.—</span></div>
+    </div>
+  </div>
+  <div id="camBadge">Cam · Chase</div>
+  <div id="hint">
+    <kbd>W</kbd><kbd>S</kbd> throttle · <kbd>A</kbd><kbd>D</kbd> steer · <kbd>Space</kbd> brake ·
+    <kbd>C</kbd> camera · <kbd>R</kbd> restart · <kbd>K</kbd> keys
+  </div>
+  <div id="attribBar">Imagery: Google Photorealistic 3D Tiles (streamed) · Drive path: © OpenStreetMap · Cesium</div>
+  <div id="offtrack">OFF TRACK — RETURN</div>
+  <div id="countdown"></div>
+  <div id="gate">
+    <div class="panel">
+      <div class="eyebrow">Credentials</div>
+      <h1 style="font-size:18px;margin:0">Stream photoreal tiles</h1>
+      <p class="note" style="margin-top:8px">
+        Needs a Cesium ion token (with Photorealistic 3D Tiles) and/or a Google Maps Platform key
+        with Photorealistic 3D Tiles enabled. Stream only — nothing is baked offline.
+      </p>
+      <label for="ionIn">Cesium ion access token</label>
+      <input id="ionIn" type="password" autocomplete="off" placeholder="eyJ…" />
+      <label for="googleIn">Google Maps API key (optional if ion works)</label>
+      <input id="googleIn" type="password" autocomplete="off" placeholder="AIza…" />
+      <div class="row">
+        <button type="button" class="primary" id="saveKeys">Save &amp; load tiles</button>
+        <button type="button" id="skipKeys">Use low-poly drive instead</button>
+      </div>
+      <p class="note">
+        Prefer app secrets for publish:
+        <a href="https://cursor.com/dashboard/apps/security/secrets" target="_blank" rel="noopener">Apps → App Secrets</a>
+        (<code>CESIUM_ION_ACCESS_TOKEN</code>, <code>GOOGLE_MAPS_API_KEY</code>).
+        Local values stay in this browser only.
+      </p>
+    </div>
+  </div>
+  <div id="err"></div>
+
+  <script src="https://cesium.com/downloads/cesiumjs/releases/1.125/Build/Cesium/Cesium.js"></script>
+  <script type="module" src="./photoreal.js?v=1"></script>
+</body>
+</html>

@@ -1,14 +1,15 @@
-# Street View Racer — OSM + Unity spike
+# Street View Racer — OSM route + streamed photoreal + drive
 
-Minimal MVP spike: **OpenStreetMap centerline → DEM drape → baked road ribbon → Unity arcade drive**.
+Spike direction (pivoted): **plan an OSM route → bake OSM+DEM drive path → stream Photorealistic 3D Tiles (Cesium) while driving**.
 
-Optional: stub for **Cesium for Unity** Photorealistic 3D Tiles (**stream only** + attribution).
+Low-poly Three.js drive remains as a fallback. Unity project + Cesium stub still in-tree.
 
 ## Hard rules
 
 - **Do not** scrape Google Street View.
 - **Do not** download/cache Google imagery or 3D tiles for offline baking or collision.
-- Drive mesh and collision are **local/baked** from OSM + DEM only.
+- Drive path / collision = **local OSM + DEM** only.
+- Photoreal scenery = **live stream only** + on-screen attribution (Cesium ion / Google Maps Photorealistic 3D Tiles).
 - Public track sharing is **out of scope** for this spike.
 
 ## Sample route
@@ -58,11 +59,20 @@ python3 -m http.server 8765 --bind 127.0.0.1 --directory web
 # open http://127.0.0.1:8765/  → plan a route (or Kensington sample) → drive
 ```
 
-**Plan route UI** (`index.html`): click map waypoints → OSRM (OSM) routing → DEM drape → bake ribbon → `drive.html`.
+**Plan route** (`index.html`): waypoints → OSRM → DEM bake → **`photoreal.html`** (Cesium streamed tiles + OSM path drive).
 
-**Drive controls:** WASD / arrows · Space brake · C / 1–3 camera · R restart.
+**Credentials (photoreal):** set app secrets `CESIUM_ION_ACCESS_TOKEN` and/or `GOOGLE_MAPS_API_KEY` (Apps → App Secrets), or enter them once in the on-page key form (stored in this browser only). Ion token needs Photorealistic 3D Tiles enabled; Google key needs the Photorealistic 3D Tiles API.
 
-Spike route length cap ≈ 8 km. No Google Street View / tile bake.
+```bash
+# optional: serve with /api/config from env
+CESIUM_ION_ACCESS_TOKEN=… node server.mjs
+```
+
+**Fallback:** `drive.html` low-poly Three.js world.
+
+**Controls:** WASD · Space brake · C / 1–3 camera · R restart · K keys panel.
+
+Spike route length cap ≈ 8 km.
 
 ## Unity drive spike
 

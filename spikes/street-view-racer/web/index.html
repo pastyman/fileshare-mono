@@ -84,8 +84,9 @@
       <div class="eyebrow">Street View Racer · spike</div>
       <h1>Plan an OSM route</h1>
       <p class="lead">
-        Click the map to set start and waypoints. We route on OpenStreetMap (OSRM),
-        drape DEM, and bake a driveable ribbon — no Google Street View.
+        Click the map for start and waypoints. We route on OpenStreetMap (OSRM),
+        bake an OSM+DEM drive path, then stream <strong>Photorealistic 3D Tiles</strong>
+        for scenery (Cesium) — no Street View scrape / no offline Google bake.
       </p>
     </div>
     <div class="panel">
@@ -100,7 +101,8 @@
         <button type="button" id="sampleBtn">Kensington sample</button>
       </div>
       <div class="row">
-        <button type="button" class="primary" id="driveBtn" disabled>Bake &amp; drive</button>
+        <button type="button" class="primary" id="driveBtn" disabled>Bake &amp; photoreal drive</button>
+        <button type="button" id="lowPolyBtn">Low-poly drive</button>
       </div>
       <div id="status"></div>
       <div class="bar"><div id="progress"></div></div>
@@ -110,6 +112,6 @@
     </div>
   </div>
   <script src="./vendor/leaflet.js"></script>
-  <script type="module" src="./planner.js?v=2"></script>
+  <script type="module" src="./planner.js?v=3"></script>
 </body>
 </html>

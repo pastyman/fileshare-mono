@@ -209,11 +209,17 @@ export async function bakeTrackFromLonLat(lonlat, opts = {}) {
     vertices: round4(verts),
     triangles: tris,
     centerline: round4(center),
+    // WGS84 samples for Cesium photoreal georeference [lon,lat,elev_m] flat
+    centerline_lonlat: samples.flatMap((p, i) => [
+      Math.round(p[0] * 1e7) / 1e7,
+      Math.round(p[1] * 1e7) / 1e7,
+      Math.round(elev[i] * 100) / 100,
+    ]),
     spawn_position: [center[0], center[1] + 1, center[2]],
     spawn_yaw_degrees: yaw,
     length_m: pathLengthM(samples),
     dem: demNote,
-    notes: 'Browser-baked from OSM route. No Google Street View or Google tiles.',
+    notes: 'OSM route + DEM for drive path. Photoreal scenery is streamed live (not baked).',
   };
 }
 

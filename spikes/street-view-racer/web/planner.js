@@ -97,7 +97,7 @@ document.getElementById('clearBtn').addEventListener('click', () => {
 
 document.getElementById('sampleBtn').addEventListener('click', () => {
   clearStoredTrack();
-  location.href = './drive.html?sample=1';
+  location.href = './photoreal.html?sample=1';
 });
 
 loopEl.addEventListener('change', () => { void previewRoute(); });
@@ -166,8 +166,8 @@ driveBtn.addEventListener('click', async () => {
       },
     });
     saveTrackForDrive(track);
-    setStatus(`Baked ${track.length_m ? (track.length_m / 1000).toFixed(2) + ' km' : ''} · ${track.dem} · launching…`, 'ok');
-    location.href = './drive.html';
+    setStatus(`Baked ${track.length_m ? (track.length_m / 1000).toFixed(2) + ' km' : ''} · ${track.dem} · launching photoreal…`, 'ok');
+    location.href = './photoreal.html';
   } catch (err) {
     console.error(err);
     setStatus(`Bake failed: ${err.message}`, 'err');
@@ -175,5 +175,22 @@ driveBtn.addEventListener('click', async () => {
   }
 });
 
-// Seed with Kensington-ish two points so the map isn't empty of guidance
-setStatus('Click the map to place start (A), then more waypoints. Or drive the sample loop.');
+document.getElementById('lowPolyBtn')?.addEventListener('click', async () => {
+  if (!routedLonLat || routedLonLat.length < 2) {
+    setStatus('Place a route first (or use Kensington sample).', 'warn');
+    return;
+  }
+  driveBtn.disabled = true;
+  try {
+    const track = await bakeTrackFromLonLat(routedLonLat, {
+      name: loopEl.checked ? 'Custom OSM loop' : 'Custom OSM route',
+    });
+    saveTrackForDrive(track);
+    location.href = './drive.html';
+  } catch (err) {
+    setStatus(`Bake failed: ${err.message}`, 'err');
+    driveBtn.disabled = false;
+  }
+});
+
+setStatus('Click the map to place start (A), then waypoints. Bake opens photoreal drive (streamed 3D Tiles).');
