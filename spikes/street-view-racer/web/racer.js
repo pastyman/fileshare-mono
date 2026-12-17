@@ -155,25 +155,62 @@ const sun = new THREE.DirectionalLight(0xffe6c4, 1.35);
 sun.position.set(60, 110, 30);
 scene.add(sun);
 
-const positions = new Float32Array(track.vertices);
-const indices = new Uint32Array(track.triangles);
-const geom = new THREE.BufferGeometry();
-geom.setAttribute('position', new THREE.BufferAttribute(positions, 3));
-geom.setIndex(new THREE.BufferAttribute(indices, 1));
-// UVs along ribbon length / width for paint
-{
-  const pos = geom.attributes.position;
-  const uvs = new Float32Array(pos.count * 2);
-  const nPairs = Math.floor(pos.count / 2);
-  for (let i = 0; i < nPairs; i++) {
-    const u = (i / Math.max(1, nPairs - 1)) * (trackLen / 8);
+/** Mitered road ribbon from centerline — avoids baked sharp-corner self-overlaps. */
+function buildMiterRibbon(halfW, yLift = 0.08) {
+  const n = centerline.length;
+  const left = new Array(n);
+  const right = new Array(n);
+  for (let i = 0; i < n; i++) {
+    let offset; // lateral offset vector of length ~halfW
+    if (i === 0 || i === n - 1) {
+      const tan = (i === 0
+        ? centerline[1].clone().sub(centerline[0])
+        : centerline[i].clone().sub(centerline[i - 1])).setY(0).normalize();
+      offset = new THREE.Vector3(-tan.z, 0, tan.x).multiplyScalar(halfW);
+    } else {
+      const t0 = centerline[i].clone().sub(centerline[i - 1]).setY(0).normalize();
+      const t1 = centerline[i + 1].clone().sub(centerline[i]).setY(0).normalize();
+      const n0 = new THREE.Vector3(-t0.z, 0, t0.x);
+      const n1 = new THREE.Vector3(-t1.z, 0, t1.x);
+      const m = n0.clone().add(n1);
+      if (m.lengthSq() < 1e-8) {
+        offset = n0.multiplyScalar(halfW);
+      } else {
+        m.normalize();
+        const dot = THREE.MathUtils.clamp(n0.dot(m), 0.55, 1); // cap miter
+        offset = m.multiplyScalar(halfW / dot);
+      }
+    }
+    const p = centerline[i];
+    const y = p.y + yLift;
+    left[i] = new THREE.Vector3(p.x + offset.x, y, p.z + offset.z);
+    right[i] = new THREE.Vector3(p.x - offset.x, y, p.z - offset.z);
+  }
+  const positions = new Float32Array(n * 2 * 3);
+  const uvs = new Float32Array(n * 2 * 2);
+  for (let i = 0; i < n; i++) {
+    const u = (i / Math.max(1, n - 1)) * (trackLen / 8);
+    positions[i * 6] = left[i].x; positions[i * 6 + 1] = left[i].y; positions[i * 6 + 2] = left[i].z;
+    positions[i * 6 + 3] = right[i].x; positions[i * 6 + 4] = right[i].y; positions[i * 6 + 5] = right[i].z;
     uvs[i * 4] = 0; uvs[i * 4 + 1] = u;
     uvs[i * 4 + 2] = 1; uvs[i * 4 + 3] = u;
   }
-  geom.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+  const indices = [];
+  for (let i = 0; i < n - 1; i++) {
+    const a = i * 2; const b = a + 1; const c = a + 2; const d = a + 3;
+    indices.push(a, c, b, b, c, d);
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  g.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+  g.setIndex(indices);
+  g.computeVertexNormals();
+  g.computeBoundingBox();
+  return { geom: g, left, right };
 }
-geom.computeVertexNormals();
-geom.computeBoundingBox();
+
+const ribbon = buildMiterRibbon(halfWidth, 0.05);
+const geom = ribbon.geom;
 
 const roadTex = makeRoadTexture();
 roadTex.repeat.set(1, 1);
@@ -182,75 +219,240 @@ const road = new THREE.Mesh(geom, new THREE.MeshStandardMaterial({
   roughness: 0.88,
   metalness: 0.04,
   side: THREE.DoubleSide,
+  polygonOffset: true,
+  polygonOffsetFactor: -2,
+  polygonOffsetUnits: -2,
 }));
 scene.add(road);
 
-// Kerbs as thin colored strips along edges
-function buildKerbs() {
-  const left = [];
-  const right = [];
+const bb = geom.boundingBox;
+const worldPad = 90;
+const worldMinX = bb.min.x - worldPad;
+const worldMaxX = bb.max.x + worldPad;
+const worldMinZ = bb.min.z - worldPad;
+const worldMaxZ = bb.max.z + worldPad;
+
+/** Closest centerline sample in XZ — used to drape land + foot buildings. */
+function nearestCenterline(x, z) {
+  let bestI = 0;
+  let bestD = Infinity;
   for (let i = 0; i < centerline.length; i++) {
-    let tan;
-    if (i === 0) tan = centerline[1].clone().sub(centerline[0]);
-    else if (i === centerline.length - 1) tan = centerline[i].clone().sub(centerline[i - 1]);
-    else tan = centerline[i + 1].clone().sub(centerline[i - 1]);
+    const dx = centerline[i].x - x;
+    const dz = centerline[i].z - z;
+    const d = dx * dx + dz * dz;
+    if (d < bestD) { bestD = d; bestI = i; }
+  }
+  const p = centerline[bestI];
+  let tan;
+  if (bestI === 0) tan = centerline[1].clone().sub(centerline[0]);
+  else if (bestI === centerline.length - 1) tan = centerline[bestI].clone().sub(centerline[bestI - 1]);
+  else tan = centerline[bestI + 1].clone().sub(centerline[bestI - 1]);
+  tan.y = 0;
+  if (tan.lengthSq() < 1e-8) tan.set(0, 0, 1);
+  else tan.normalize();
+  const normal = new THREE.Vector3(-tan.z, 0, tan.x);
+  const lateral = (x - p.x) * normal.x + (z - p.z) * normal.z;
+  return { point: p, dist: Math.sqrt(bestD), lateral, tangent: tan, normal, idx: bestI };
+}
+
+/**
+ * Cohesive heightfield: matches road DEM near the ribbon (via path
+ * projection, not nearest-point — miters don't pick the wrong sample),
+ * then blends to a smooth regional surface farther away.
+ */
+function terrainHeight(x, z) {
+  const proj = projectToPath(new THREE.Vector3(x, 0, z));
+  const roadY = proj.point.y;
+  const lat = Math.abs(proj.lateral);
+  const mid = centerline[Math.floor(centerline.length / 2)];
+  const regional = mid.y
+    + Math.sin(x * 0.012) * 1.4
+    + Math.cos(z * 0.01) * 1.1
+    + Math.sin((x + z) * 0.008) * 0.8;
+
+  const corridor = halfWidth + 3.5; // under asphalt + kerb + sidewalk
+  const blendEnd = halfWidth + 36;
+  if (lat <= corridor) {
+    return roadY - 0.08; // land bed just under road stack
+  }
+  if (lat >= blendEnd) {
+    return regional;
+  }
+  const u = (lat - corridor) / (blendEnd - corridor);
+  const s = u * u * (3 - 2 * u);
+  return THREE.MathUtils.lerp(roadY - 0.08, regional, s);
+}
+
+function buildTerrain() {
+  const segs = 96;
+  const geo = new THREE.PlaneGeometry(
+    worldMaxX - worldMinX,
+    worldMaxZ - worldMinZ,
+    segs,
+    segs,
+  );
+  geo.rotateX(-Math.PI / 2);
+  const pos = geo.attributes.position;
+  const cx = (worldMinX + worldMaxX) / 2;
+  const cz = (worldMinZ + worldMaxZ) / 2;
+  for (let i = 0; i < pos.count; i++) {
+    const x = pos.getX(i) + cx;
+    const z = pos.getZ(i) + cz;
+    pos.setXYZ(i, x, terrainHeight(x, z), z);
+  }
+  pos.needsUpdate = true;
+  geo.computeVertexNormals();
+  const mat = new THREE.MeshStandardMaterial({
+    color: 0x3a5540,
+    roughness: 0.98,
+    metalness: 0,
+    flatShading: false,
+  });
+  // Subtle grass variation via vertex colors
+  const colors = new Float32Array(pos.count * 3);
+  for (let i = 0; i < pos.count; i++) {
+    const n = nearestCenterline(pos.getX(i), pos.getZ(i));
+    const g = n.dist < halfWidth + 6 ? 0.42 : 0.34 + (Math.sin(pos.getX(i) * 0.05) * 0.04);
+    colors[i * 3] = 0.18 + g * 0.15;
+    colors[i * 3 + 1] = 0.28 + g;
+    colors[i * 3 + 2] = 0.2 + g * 0.1;
+  }
+  geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+  mat.vertexColors = true;
+  const mesh = new THREE.Mesh(geo, mat);
+  mesh.receiveShadow = true;
+  return mesh;
+}
+scene.add(buildTerrain());
+
+/** Sidewalk + raised kerbs attached to the mitered road edge (no gap). */
+function buildRoadShoulders() {
+  const kerbMat = new THREE.MeshStandardMaterial({ color: 0xff5a2e, roughness: 0.55, metalness: 0.08 });
+  const walkMat = new THREE.MeshStandardMaterial({ color: 0xb0b4ab, roughness: 0.92, metalness: 0 });
+  const group = new THREE.Group();
+  const edgeL = ribbon.left;
+  const edgeR = ribbon.right;
+
+  function buildSide(edgePts, kerbW, walkW) {
+    const n = edgePts.length;
+    const dirs = [];
+    for (let i = 0; i < n; i++) {
+      const outward = edgePts[i].clone().sub(centerline[i]).setY(0);
+      if (outward.lengthSq() < 1e-8) dirs.push(new THREE.Vector3(1, 0, 0));
+      else dirs.push(outward.normalize());
+    }
+
+    function makeBand(startPts, width, topLift, thickness, mat) {
+      const v = []; const idx = [];
+      const push = (a, b, c, d) => {
+        const base = v.length / 3;
+        for (const p of [a, b, c, d]) v.push(p.x, p.y, p.z);
+        idx.push(base, base + 2, base + 1, base + 1, base + 2, base + 3);
+      };
+      const outerPts = [];
+      for (let i = 0; i < n; i++) {
+        outerPts.push(startPts[i].clone().addScaledVector(dirs[i], width));
+      }
+      for (let i = 0; i < n - 1; i++) {
+        const y0 = centerline[i].y + topLift;
+        const y1 = centerline[i + 1].y + topLift;
+        const a = new THREE.Vector3(startPts[i].x, y0, startPts[i].z);
+        const b = new THREE.Vector3(outerPts[i].x, y0, outerPts[i].z);
+        const c = new THREE.Vector3(startPts[i + 1].x, y1, startPts[i + 1].z);
+        const d = new THREE.Vector3(outerPts[i + 1].x, y1, outerPts[i + 1].z);
+        push(a, b, c, d);
+        const a2 = a.clone(); a2.y -= thickness;
+        const b2 = b.clone(); b2.y -= thickness;
+        const c2 = c.clone(); c2.y -= thickness;
+        const d2 = d.clone(); d2.y -= thickness;
+        push(b, b2, d, d2); // outer wall
+        push(a2, a, c2, c); // inner wall
+      }
+      const g = new THREE.BufferGeometry();
+      g.setAttribute('position', new THREE.Float32BufferAttribute(v, 3));
+      g.setIndex(idx);
+      g.computeVertexNormals();
+      group.add(new THREE.Mesh(g, mat));
+      return outerPts;
+    }
+
+    // Road top is centerline.y + 0.05; kerb sits clearly above it
+    const kerbOuter = makeBand(edgePts, kerbW, 0.28, 0.28, kerbMat);
+    makeBand(kerbOuter, walkW, 0.16, 0.18, walkMat);
+  }
+
+  buildSide(edgeL, 0.65, 2.4);
+  buildSide(edgeR, 0.65, 2.4);
+  scene.add(group);
+}
+buildRoadShoulders();
+
+/** Buildings planted on the draped terrain (bases flush with land). */
+function buildCityBlocks() {
+  const mats = [
+    new THREE.MeshStandardMaterial({ color: 0x8a8f88, roughness: 0.92, metalness: 0.05 }),
+    new THREE.MeshStandardMaterial({ color: 0x7a827c, roughness: 0.9, metalness: 0.04 }),
+    new THREE.MeshStandardMaterial({ color: 0x949088, roughness: 0.93, metalness: 0.04 }),
+    new THREE.MeshStandardMaterial({ color: 0x6e7570, roughness: 0.95, metalness: 0.03 }),
+  ];
+  const windowMat = new THREE.MeshStandardMaterial({
+    color: 0x1c2428, roughness: 0.35, metalness: 0.2, emissive: 0x0a1014, emissiveIntensity: 0.15,
+  });
+  const group = new THREE.Group();
+  const rng = (s) => {
+    let x = Math.sin(s * 127.1) * 43758.5453;
+    return x - Math.floor(x);
+  };
+
+  for (let i = 8; i < centerline.length - 8; i += 14) {
+    const p = centerline[i];
+    let tan = centerline[i + 1].clone().sub(centerline[i - 1]);
     tan.y = 0; tan.normalize();
     const n = new THREE.Vector3(-tan.z, 0, tan.x);
-    const p = centerline[i];
-    left.push(p.clone().addScaledVector(n, halfWidth + 0.15).add(new THREE.Vector3(0, 0.04, 0)));
-    right.push(p.clone().addScaledVector(n, -(halfWidth + 0.15)).add(new THREE.Vector3(0, 0.04, 0)));
-  }
-  const mk = (pts, color) => {
-    const g = new THREE.BufferGeometry().setFromPoints(pts);
-    const m = new THREE.LineBasicMaterial({ color });
-    return new THREE.Line(g, m);
-  };
-  scene.add(mk(left, 0xff4d2e));
-  scene.add(mk(right, 0xff4d2e));
-}
-buildKerbs();
+    for (const side of [-1, 1]) {
+      const seed = i * 17 + (side > 0 ? 3 : 9);
+      if (rng(seed) < 0.28) continue;
+      const offset = halfWidth + 5.5 + rng(seed + 1) * 12;
+      const bx = p.x + n.x * side * offset;
+      const bz = p.z + n.z * side * offset;
+      // Keep a clear setback from the road
+      const near = nearestCenterline(bx, bz);
+      if (Math.abs(near.lateral) < halfWidth + 4.5) continue;
 
-const bb = geom.boundingBox;
-const groundSize = Math.max(bb.max.x - bb.min.x, bb.max.z - bb.min.z) + 120;
-const ground = new THREE.Mesh(
-  new THREE.PlaneGeometry(groundSize, groundSize, 32, 32),
-  new THREE.MeshStandardMaterial({ color: 0x2f4a38, roughness: 1, metalness: 0 }),
-);
-ground.rotation.x = -Math.PI / 2;
-ground.position.set((bb.min.x + bb.max.x) / 2, bb.min.y - 0.55, (bb.min.z + bb.max.z) / 2);
-// gentle undulation
-{
-  const pos = ground.geometry.attributes.position;
-  for (let i = 0; i < pos.count; i++) {
-    const x = pos.getX(i); const y = pos.getY(i);
-    pos.setZ(i, Math.sin(x * 0.03) * Math.cos(y * 0.04) * 1.2);
-  }
-  ground.geometry.computeVertexNormals();
-}
-scene.add(ground);
+      const h = 7 + rng(seed + 2) * 16;
+      const w = 5.5 + rng(seed + 3) * 7;
+      const d = 5.5 + rng(seed + 4) * 9;
+      const groundY = terrainHeight(bx, bz);
+      const mat = mats[Math.floor(rng(seed + 5) * mats.length)];
 
-// Simple block “buildings” near the corridor for depth (not OSM footprints — vibe only)
-const buildingMat = new THREE.MeshStandardMaterial({ color: 0x8d9490, roughness: 0.95, metalness: 0.05 });
-for (let i = 0; i < centerline.length; i += 18) {
-  const p = centerline[i];
-  let tan = i < centerline.length - 1
-    ? centerline[i + 1].clone().sub(p)
-    : p.clone().sub(centerline[i - 1]);
-  tan.y = 0; tan.normalize();
-  const n = new THREE.Vector3(-tan.z, 0, tan.x);
-  for (const side of [-1, 1]) {
-    if (Math.random() < 0.35) continue;
-    const h = 8 + Math.random() * 18;
-    const w = 6 + Math.random() * 8;
-    const d = 6 + Math.random() * 10;
-    const box = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), buildingMat);
-    const offset = halfWidth + 8 + Math.random() * 14;
-    box.position.copy(p).addScaledVector(n, side * offset);
-    box.position.y = p.y + h * 0.5 - 0.5;
-    box.rotation.y = Math.atan2(tan.x, tan.z) + (Math.random() - 0.5) * 0.2;
-    scene.add(box);
+      const body = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
+      body.position.set(bx, groundY + h * 0.5, bz);
+      body.rotation.y = Math.atan2(tan.x, tan.z) + (rng(seed + 6) - 0.5) * 0.15;
+      group.add(body);
+
+      // Window strip (reads as facade, sunk into face)
+      const face = new THREE.Mesh(
+        new THREE.BoxGeometry(w * 0.72, h * 0.55, 0.12),
+        windowMat,
+      );
+      face.position.set(bx, groundY + h * 0.52, bz);
+      face.rotation.y = body.rotation.y;
+      face.translateZ(side > 0 ? d * 0.51 : -d * 0.51);
+      group.add(face);
+
+      // Flat roof cap slightly larger
+      const roof = new THREE.Mesh(
+        new THREE.BoxGeometry(w + 0.3, 0.25, d + 0.3),
+        mats[0],
+      );
+      roof.position.set(bx, groundY + h + 0.05, bz);
+      roof.rotation.y = body.rotation.y;
+      group.add(roof);
+    }
   }
+  scene.add(group);
 }
+buildCityBlocks();
 
 function makeCar() {
   const g = new THREE.Group();
@@ -323,9 +525,10 @@ const down = new THREE.Vector3(0, -1, 0);
 const tmp = new THREE.Vector3();
 
 function sampleGround(x, z, fallbackY) {
-  raycaster.set(tmp.set(x, fallbackY + 50, z), down);
+  raycaster.set(tmp.set(x, (fallbackY ?? 30) + 50, z), down);
   const hits = raycaster.intersectObject(road, false);
-  return hits.length ? hits[0].point.y : fallbackY;
+  if (hits.length) return hits[0].point.y;
+  return terrainHeight(x, z);
 }
 
 function snapCamera() {
