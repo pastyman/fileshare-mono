@@ -1,8 +1,10 @@
 import * as THREE from 'three';
+import { loadStoredTrack, clearStoredTrack } from './bake.js';
 
 const canvas = document.getElementById('c');
 const errEl = document.getElementById('err');
 const attribEl = document.getElementById('attrib');
+const titleEl = document.getElementById('trackTitle');
 const spdEl = document.getElementById('spd');
 const lapEl = document.getElementById('lap');
 const bestEl = document.getElementById('best');
@@ -13,7 +15,7 @@ const mctx = mini.getContext('2d');
 
 function fail(msg) {
   errEl.style.display = 'flex';
-  errEl.textContent = msg;
+  errEl.innerHTML = `${msg}<br/><a href="./index.html">Plan a route</a>`;
   throw new Error(msg);
 }
 
@@ -27,10 +29,18 @@ addEventListener('keydown', (e) => {
 });
 addEventListener('keyup', (e) => keys.delete(e.code));
 
-const res = await fetch('./track_mesh.json');
-if (!res.ok) fail('Missing track_mesh.json — run pipeline/bake_road_ribbon.py first.');
-const track = await res.json();
-attribEl.textContent = `${track.attribution || '© OpenStreetMap'} · local bake only`;
+const params = new URLSearchParams(location.search);
+const wantSample = params.get('sample') === '1';
+if (wantSample) clearStoredTrack();
+
+let track = wantSample ? null : loadStoredTrack();
+if (!track) {
+  const res = await fetch('./track_mesh.json');
+  if (!res.ok) fail('No route loaded — plan one first, or bake the sample pipeline.');
+  track = await res.json();
+}
+if (titleEl) titleEl.textContent = track.name || 'OSM route';
+attribEl.textContent = `${track.attribution || '© OpenStreetMap'} · ${track.dem || 'local bake'}`;
 
 /** @type {THREE.Vector3[]} */
 const centerline = [];

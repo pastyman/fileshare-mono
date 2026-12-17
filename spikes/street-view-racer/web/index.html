@@ -3,115 +3,113 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Street View Racer — Kensington</title>
+  <title>Street View Racer — Plan route</title>
+  <link rel="stylesheet" href="./vendor/leaflet.css" />
   <style>
     :root {
       --ink: #f2efe6;
       --muted: #a8b0a4;
-      --panel: rgba(10, 14, 12, 0.78);
-      --line: rgba(242, 239, 230, 0.12);
+      --panel: rgba(10, 14, 12, 0.88);
+      --line: rgba(242, 239, 230, 0.14);
       --accent: #e8ff47;
       --warn: #ff6b4a;
+      --ok: #7dffb3;
+      --bg: #07100c;
     }
     * { box-sizing: border-box; }
-    html, body {
-      margin: 0; height: 100%; overflow: hidden;
-      background: #07100c; color: var(--ink);
-      font-family: "Trebuchet MS", "Gill Sans", "Segoe UI", sans-serif;
+    html, body { margin: 0; height: 100%; background: var(--bg); color: var(--ink);
+      font-family: "Trebuchet MS", "Gill Sans", "Segoe UI", sans-serif; }
+    #map { position: absolute; inset: 0; z-index: 0; background: #1a2420; }
+    #ui {
+      position: absolute; z-index: 500; top: 16px; left: 16px; width: min(360px, calc(100vw - 32px));
+      display: flex; flex-direction: column; gap: 10px; pointer-events: none;
     }
-    #c { display: block; width: 100%; height: 100%; }
-    #top {
-      position: fixed; inset: 16px 16px auto 16px; z-index: 2;
-      display: flex; gap: 12px; align-items: stretch; pointer-events: none;
-      flex-wrap: wrap;
-    }
+    #ui > * { pointer-events: auto; }
     .panel {
-      background: var(--panel); backdrop-filter: blur(10px);
-      border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px;
+      background: var(--panel); backdrop-filter: blur(12px);
+      border: 1px solid var(--line); border-radius: 14px; padding: 14px 16px;
     }
-    #brand { min-width: 220px; max-width: 340px; }
-    #brand .eyebrow {
+    .eyebrow {
       font-size: 11px; letter-spacing: 0.14em; text-transform: uppercase;
       color: var(--accent); font-weight: 700; margin-bottom: 4px;
     }
-    #brand h1 {
-      margin: 0; font-size: 18px; font-weight: 700; letter-spacing: -0.02em;
+    h1 { margin: 0; font-size: 20px; letter-spacing: -0.02em; }
+    .lead { margin: 8px 0 0; color: var(--muted); font-size: 13px; line-height: 1.45; }
+    #wpList { list-style: none; margin: 0; padding: 0; max-height: 140px; overflow: auto; }
+    #wpList li {
+      display: flex; justify-content: space-between; gap: 8px;
+      padding: 6px 0; border-bottom: 1px solid var(--line); font-size: 12px;
     }
-    #brand p { margin: 6px 0 0; color: var(--muted); font-size: 12px; line-height: 1.4; }
-    #stats {
-      margin-left: auto; display: grid; grid-template-columns: repeat(3, auto); gap: 16px;
-      font-family: "Courier New", "Consolas", monospace; align-items: end;
+    #wpList li span { color: var(--muted); font-family: "Courier New", monospace; }
+    .row { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+    button, .btn {
+      appearance: none; border: 1px solid var(--line); background: rgba(255,255,255,0.06);
+      color: var(--ink); border-radius: 8px; padding: 8px 12px; font: inherit; font-size: 13px;
+      cursor: pointer;
     }
-    #stats .label { display: block; font-size: 10px; color: var(--muted); letter-spacing: 0.08em; text-transform: uppercase; margin-bottom: 2px; font-family: "Trebuchet MS", "Gill Sans", sans-serif; }
-    #stats .val { font-size: 22px; font-weight: 700; }
-    #stats .val small { font-size: 12px; font-weight: 500; color: var(--muted); margin-left: 2px; }
-    #hint {
-      position: fixed; left: 16px; bottom: 16px; z-index: 2;
-      font-size: 12px; color: var(--muted); pointer-events: none;
+    button:hover, .btn:hover { border-color: rgba(232,255,71,0.45); }
+    button.primary {
+      background: var(--accent); color: #07100c; border-color: transparent; font-weight: 700;
     }
-    #hint kbd {
-      display: inline-block; padding: 1px 5px; border-radius: 4px;
-      border: 1px solid var(--line); background: rgba(255,255,255,0.06);
-      font-family: "Courier New", monospace; font-size: 11px; color: var(--ink);
+    button.primary:disabled { opacity: 0.4; cursor: not-allowed; }
+    label.check {
+      display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--muted);
+      margin-top: 10px; cursor: pointer;
     }
-    #minimap {
-      position: fixed; right: 16px; bottom: 16px; z-index: 2;
-      width: 200px; height: 200px; border-radius: 14px;
-      border: 1px solid var(--line); background: var(--panel);
-      backdrop-filter: blur(10px);
+    #status { font-size: 12px; color: var(--muted); min-height: 1.4em; margin-top: 8px; }
+    #status[data-kind="ok"] { color: var(--ok); }
+    #status[data-kind="warn"] { color: var(--warn); }
+    #status[data-kind="err"] { color: var(--warn); }
+    .bar {
+      margin-top: 8px; height: 4px; border-radius: 2px; background: rgba(255,255,255,0.08);
+      overflow: hidden;
     }
-    #offtrack {
-      position: fixed; left: 50%; top: 28%; transform: translateX(-50%);
-      z-index: 3; display: none; pointer-events: none;
-      font-family: "Courier New", monospace; font-weight: 700;
-      letter-spacing: 0.12em; color: var(--warn); font-size: 14px;
-      text-shadow: 0 2px 12px rgba(0,0,0,0.6);
+    #progress { height: 100%; width: 0; background: var(--accent); transition: width 0.15s; }
+    .wp-icon {
+      background: #07100c; border: 2px solid #e8ff47; border-radius: 50%;
+      color: #e8ff47; font: 700 12px/24px "Courier New", monospace;
+      text-align: center; box-shadow: 0 2px 8px rgba(0,0,0,0.4);
     }
-    #err {
-      position: fixed; inset: 0; display: none; align-items: center; justify-content: center;
-      background: #07100c; z-index: 10; padding: 24px; text-align: center;
+    .wp-icon span { display: block; width: 24px; height: 24px; }
+    .foot {
+      font-size: 11px; color: var(--muted); line-height: 1.4;
     }
-    #countdown {
-      position: fixed; inset: 0; display: flex; align-items: center; justify-content: center;
-      z-index: 4; pointer-events: none; font-family: "Courier New", monospace;
-      font-size: 96px; font-weight: 700; color: var(--accent);
-      text-shadow: 0 8px 40px rgba(0,0,0,0.45);
-      opacity: 0; transition: opacity 0.15s;
-    }
-    #camBadge {
-      position: fixed; left: 16px; bottom: 44px; z-index: 2; pointer-events: none;
-      font-size: 11px; letter-spacing: 0.1em; text-transform: uppercase;
-      color: var(--accent); background: var(--panel); border: 1px solid var(--line);
-      border-radius: 8px; padding: 6px 10px;
-    }
+    .leaflet-control-attribution { font-size: 10px !important; }
   </style>
 </head>
 <body>
-  <div id="top">
-    <div class="panel" id="brand">
+  <div id="map" role="application" aria-label="Route planner map"></div>
+  <div id="ui">
+    <div class="panel">
       <div class="eyebrow">Street View Racer · spike</div>
-      <h1>Kensington Gore loop</h1>
-      <p id="attrib">© OpenStreetMap · baked DEM ribbon · no Google bake</p>
+      <h1>Plan an OSM route</h1>
+      <p class="lead">
+        Click the map to set start and waypoints. We route on OpenStreetMap (OSRM),
+        drape DEM, and bake a driveable ribbon — no Google Street View.
+      </p>
     </div>
-    <div class="panel" id="stats">
-      <div><span class="label">Speed</span><span class="val"><span id="spd">0</span><small>km/h</small></span></div>
-      <div><span class="label">Lap</span><span class="val" id="lap">—.—</span></div>
-      <div><span class="label">Best</span><span class="val" id="best">—.—</span></div>
+    <div class="panel">
+      <ul id="wpList"></ul>
+      <label class="check">
+        <input type="checkbox" id="loopBack" checked />
+        Loop back to start
+      </label>
+      <div class="row">
+        <button type="button" id="undoBtn">Undo point</button>
+        <button type="button" id="clearBtn">Clear</button>
+        <button type="button" id="sampleBtn">Kensington sample</button>
+      </div>
+      <div class="row">
+        <button type="button" class="primary" id="driveBtn" disabled>Bake &amp; drive</button>
+      </div>
+      <div id="status"></div>
+      <div class="bar"><div id="progress"></div></div>
+      <p class="foot" style="margin:10px 0 0">
+        Spike limit ~8 km · © OSM · routing via OSRM · elevation Open-Meteo
+      </p>
     </div>
   </div>
-  <div id="camBadge">Cam · Chase <kbd style="margin-left:6px;border:1px solid var(--line);padding:0 4px;border-radius:3px;color:var(--ink)">C</kbd></div>
-  <div id="hint">
-    <kbd>W</kbd><kbd>S</kbd> throttle · <kbd>A</kbd><kbd>D</kbd> steer · <kbd>Space</kbd> brake · <kbd>C</kbd> camera · <kbd>R</kbd> restart
-  </div>
-  <canvas id="minimap" width="200" height="200" aria-label="Track minimap"></canvas>
-  <div id="offtrack">OFF TRACK — RETURN</div>
-  <div id="countdown"></div>
-  <div id="err"></div>
-  <canvas id="c"></canvas>
-
-  <script type="importmap">
-  { "imports": { "three": "./vendor/three.module.js" } }
-  </script>
-  <script type="module" src="./racer.js?v=drive5"></script>
+  <script src="./vendor/leaflet.js"></script>
+  <script type="module" src="./planner.js?v=2"></script>
 </body>
 </html>

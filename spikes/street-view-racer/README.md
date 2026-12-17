@@ -49,16 +49,20 @@ python3 pipeline/bake_road_ribbon.py --synthetic-dem
 
 ## Browser drive (quick play)
 
-No Unity Editor required — same baked ribbon in Three.js:
+No Unity Editor required — OSM route planner + Three.js drive:
 
 ```bash
 cd spikes/street-view-racer
-cp output/track_mesh.json web/track_mesh.json   # if you re-baked
+cp output/track_mesh.json web/track_mesh.json   # if you re-baked the sample
 python3 -m http.server 8765 --bind 127.0.0.1 --directory web
-# open http://127.0.0.1:8765/
+# open http://127.0.0.1:8765/  → plan a route (or Kensington sample) → drive
 ```
 
-Controls: WASD / arrows · Space brake · R restart.
+**Plan route UI** (`index.html`): click map waypoints → OSRM (OSM) routing → DEM drape → bake ribbon → `drive.html`.
+
+**Drive controls:** WASD / arrows · Space brake · C / 1–3 camera · R restart.
+
+Spike route length cap ≈ 8 km. No Google Street View / tile bake.
 
 ## Unity drive spike
 
