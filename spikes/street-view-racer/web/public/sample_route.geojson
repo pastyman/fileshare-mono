@@ -1,0 +1,332 @@
+{
+  "type": "FeatureCollection",
+  "features": [
+    {
+      "type": "Feature",
+      "properties": {
+        "name": "Kensington sample loop (Exhibition Rd / Kensington Gore / Prince Consort Rd)",
+        "closed": true,
+        "approx_length_m": 1168,
+        "osm_way_ids": [
+          299032751,
+          943673803,
+          943673804,
+          5079973,
+          72454100,
+          1418842639,
+          198261233,
+          1418842641,
+          372971026,
+          1418842640,
+          813381224,
+          198261231,
+          389104336,
+          34401602
+        ],
+        "osm_ways": [
+          {
+            "id": 299032751,
+            "name": "Prince Consort Road",
+            "highway": "residential",
+            "reversed": true
+          },
+          {
+            "id": 943673803,
+            "name": "Prince Consort Road",
+            "highway": "residential",
+            "reversed": true
+          },
+          {
+            "id": 943673804,
+            "name": "Prince Consort Road",
+            "highway": "residential",
+            "reversed": true
+          },
+          {
+            "id": 5079973,
+            "name": "Queen's Gate",
+            "highway": "tertiary",
+            "reversed": true
+          },
+          {
+            "id": 72454100,
+            "name": "Kensington Road",
+            "highway": "primary",
+            "reversed": false
+          },
+          {
+            "id": 1418842639,
+            "name": "Kensington Gore",
+            "highway": "primary",
+            "reversed": false
+          },
+          {
+            "id": 198261233,
+            "name": "Kensington Gore",
+            "highway": "primary",
+            "reversed": false
+          },
+          {
+            "id": 1418842641,
+            "name": "Kensington Gore",
+            "highway": "primary",
+            "reversed": false
+          },
+          {
+            "id": 372971026,
+            "name": "Kensington Gore",
+            "highway": "primary",
+            "reversed": false
+          },
+          {
+            "id": 1418842640,
+            "name": "Kensington Gore",
+            "highway": "primary",
+            "reversed": false
+          },
+          {
+            "id": 813381224,
+            "name": "Kensington Gore",
+            "highway": "primary",
+            "reversed": false
+          },
+          {
+            "id": 198261231,
+            "name": "Kensington Gore",
+            "highway": "primary",
+            "reversed": false
+          },
+          {
+            "id": 389104336,
+            "name": "Exhibition Road",
+            "highway": "unclassified",
+            "reversed": true
+          },
+          {
+            "id": 34401602,
+            "name": "Exhibition Road",
+            "highway": "living_street",
+            "reversed": true
+          }
+        ],
+        "start_latlon": [
+          51.500067,
+          -0.174448
+        ],
+        "bbox": {
+          "south": 51.4996396,
+          "west": -0.1803078,
+          "north": 51.501744,
+          "east": -0.174448
+        },
+        "attribution": "\u00a9 OpenStreetMap contributors (ODbL 1.0)",
+        "notes": "Hand-picked short closed urban loop near Royal Albert Hall, London. No Google data."
+      },
+      "geometry": {
+        "type": "LineString",
+        "coordinates": [
+          [
+            -0.174448,
+            51.500067
+          ],
+          [
+            -0.1747484,
+            51.5000416
+          ],
+          [
+            -0.1752505,
+            51.4999865
+          ],
+          [
+            -0.1755345,
+            51.499965
+          ],
+          [
+            -0.1757143,
+            51.4999514
+          ],
+          [
+            -0.1769096,
+            51.4998596
+          ],
+          [
+            -0.1770893,
+            51.4998468
+          ],
+          [
+            -0.1774597,
+            51.4998193
+          ],
+          [
+            -0.1780533,
+            51.4997744
+          ],
+          [
+            -0.1781046,
+            51.4997705
+          ],
+          [
+            -0.1781441,
+            51.4997675
+          ],
+          [
+            -0.1783735,
+            51.4997502
+          ],
+          [
+            -0.178551,
+            51.4997367
+          ],
+          [
+            -0.1786187,
+            51.4997316
+          ],
+          [
+            -0.178671,
+            51.4997276
+          ],
+          [
+            -0.1788197,
+            51.4997164
+          ],
+          [
+            -0.1789763,
+            51.4997045
+          ],
+          [
+            -0.179222,
+            51.4996859
+          ],
+          [
+            -0.179714,
+            51.4996489
+          ],
+          [
+            -0.1798344,
+            51.4996396
+          ],
+          [
+            -0.1799159,
+            51.500063
+          ],
+          [
+            -0.1801956,
+            51.5013495
+          ],
+          [
+            -0.1803078,
+            51.5014717
+          ],
+          [
+            -0.1800986,
+            51.50149
+          ],
+          [
+            -0.1800649,
+            51.5014933
+          ],
+          [
+            -0.1800302,
+            51.5014971
+          ],
+          [
+            -0.179486,
+            51.5015331
+          ],
+          [
+            -0.1790625,
+            51.5015588
+          ],
+          [
+            -0.1786081,
+            51.5015762
+          ],
+          [
+            -0.1781394,
+            51.5015914
+          ],
+          [
+            -0.1777491,
+            51.5015848
+          ],
+          [
+            -0.1774427,
+            51.5015815
+          ],
+          [
+            -0.1771836,
+            51.5015857
+          ],
+          [
+            -0.1771036,
+            51.501587
+          ],
+          [
+            -0.1770292,
+            51.5015882
+          ],
+          [
+            -0.1768489,
+            51.5015912
+          ],
+          [
+            -0.1767663,
+            51.5015945
+          ],
+          [
+            -0.1765766,
+            51.5016032
+          ],
+          [
+            -0.1760785,
+            51.5016256
+          ],
+          [
+            -0.1748742,
+            51.5017186
+          ],
+          [
+            -0.1747779,
+            51.5017269
+          ],
+          [
+            -0.1745783,
+            51.501744
+          ],
+          [
+            -0.1745735,
+            51.5016443
+          ],
+          [
+            -0.1745691,
+            51.5015941
+          ],
+          [
+            -0.1745676,
+            51.5015666
+          ],
+          [
+            -0.1745364,
+            51.5011764
+          ],
+          [
+            -0.1745062,
+            51.5007974
+          ],
+          [
+            -0.174485,
+            51.5005317
+          ],
+          [
+            -0.1744636,
+            51.500263
+          ],
+          [
+            -0.174448,
+            51.500067
+          ]
+        ]
+      }
+    }
+  ]
+}
