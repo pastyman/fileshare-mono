@@ -47,6 +47,19 @@ python3 pipeline/bake_road_ribbon.py --synthetic-dem
    - `output/track_mesh.json` — flat arrays for Unity `JsonUtility`  
    - copies JSON → `unity/.../StreamingAssets/track_mesh.json`
 
+## Browser drive (quick play)
+
+No Unity Editor required — same baked ribbon in Three.js:
+
+```bash
+cd spikes/street-view-racer
+cp output/track_mesh.json web/track_mesh.json   # if you re-baked
+python3 -m http.server 8765 --bind 127.0.0.1 --directory web
+# open http://127.0.0.1:8765/
+```
+
+Controls: WASD / arrows · Space brake · R restart.
+
 ## Unity drive spike
 
 Requires **Unity 2022.3 LTS** (or compatible). This VM does not ship the Editor; open the project on a machine with Unity Hub.
