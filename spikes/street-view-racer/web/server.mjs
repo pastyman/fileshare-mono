@@ -1,5 +1,5 @@
 /**
- * Optional local/dev server: static files + /api/config from env.
+ * Optional local/dev server: static files from public/ + /api/config from env.
  *   node server.mjs
  * Defaults to port 8765. Does not log secret values.
  */
@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT || 8765);
-const ROOT = __dirname;
+const PUBLIC = path.join(__dirname, 'public');
 
 const TYPES = {
   '.html': 'text/html; charset=utf-8',
@@ -37,8 +37,8 @@ const server = http.createServer((req, res) => {
 
   let rel = decodeURIComponent(url.pathname);
   if (rel === '/') rel = '/index.html';
-  const file = path.normalize(path.join(ROOT, rel));
-  if (!file.startsWith(ROOT)) {
+  const file = path.normalize(path.join(PUBLIC, rel));
+  if (!file.startsWith(PUBLIC)) {
     res.writeHead(403); res.end('Forbidden'); return;
   }
   fs.readFile(file, (err, data) => {

@@ -1,7 +1,4 @@
 {
-  "rewrites": [
-    { "source": "/api/config", "destination": "/api/config" }
-  ],
   "headers": [
     {
       "source": "/api/config",
