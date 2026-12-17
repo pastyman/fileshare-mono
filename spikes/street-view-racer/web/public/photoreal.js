@@ -372,17 +372,21 @@ async function runDrive(track, creds) {
   modeLine.textContent = `${label} · ${(track.length_m / 1000).toFixed(2)} km OSM path`;
 
   // --- ONE SOURCE OF TRUTH: photoreal 3D Tiles height ---
-  // OSM = horizontal route only. DEM is NOT a second elevation world —
-  // it is only a seed so rays start above the tiles while they load.
-  // Car + yellow line both sit on the settled tile surface.
+  // OSM = XY route only. DEM seeds rays / filters canopy — it does NOT
+  // set drive Z. Trees are rejected: (1) ignore hits above the road band,
+  // (2) pick lowest remaining hit (asphalt under overhang when present),
+  // (3) lateral probes, (4) path lower-quartile + max-step smoother.
   const ROAD_CLEARANCE_M = 0.12;
-  const SEED_OFFSET = 45; // ray/camera seed only (ellipsoid≈MSL+geoid), not drive elev
-  const SPIKE_M = 2.2; // reject canopy spikes vs local median
-  const LATERAL_M = 2.4; // sample L/R of centerline to find asphalt under overhangs
+  const SEED_OFFSET = 45; // ray seed only (not drive elev)
+  const ROAD_BAND_BELOW = 14; // accept tile hits down to seed−this
+  const ROAD_BAND_ABOVE = 3; // hits above seed+this ≈ canopy — discard
+  const SPIKE_M = 1.6; // vs local lower-quartile
+  const MAX_STEP_M = 1.1; // max climb per path sample (blocks tree jumps)
+  const LATERAL_M = 2.6;
 
   for (const p of path.pts) {
-    p.dem = p.elev; // bake seed only
-    p.elev = null; // filled from tiles
+    p.dem = p.elev; // seed / canopy filter only
+    p.elev = null;
   }
 
   const _ray = new Cesium.Ray();
@@ -403,8 +407,6 @@ async function runDrive(track, creds) {
         if (!hit?.position) continue;
         const h = Cesium.Cartographic.fromCartesian(hit.position).height;
         if (!Number.isFinite(h)) continue;
-        // Ignore absurd underground / sky hits relative to seed
-        if (h < seedH - 35 || h > seedH + 60) continue;
         _scratchHits.push(h);
       }
     } catch {
@@ -413,29 +415,28 @@ async function runDrive(track, creds) {
     return _scratchHits.slice();
   }
 
-  /** Lowest mesh hit near lon/lat, also probing left/right for road under canopy. */
+  /** Tile asphalt height only — canopy-only columns return null. */
   function sampleTileRoadHeight(lon, lat, seedH, normalE, normalN) {
     const mLat = 111320;
     const mLon = 111320 * Math.cos(Cesium.Math.toRadians(lat));
     const probes = [[lon, lat]];
     if (normalE != null && normalN != null) {
-      probes.push([
-        lon + (normalE * LATERAL_M) / mLon,
-        lat + (normalN * LATERAL_M) / mLat,
-      ]);
-      probes.push([
-        lon - (normalE * LATERAL_M) / mLon,
-        lat - (normalN * LATERAL_M) / mLat,
-      ]);
+      for (const s of [LATERAL_M, -LATERAL_M, LATERAL_M * 0.5, -LATERAL_M * 0.5]) {
+        probes.push([lon + (normalE * s) / mLon, lat + (normalN * s) / mLat]);
+      }
     }
+    const bandLo = seedH - ROAD_BAND_BELOW;
+    const bandHi = seedH + ROAD_BAND_ABOVE;
     let best = null;
     for (const [plo, pla] of probes) {
       const hs = drillHeights(plo, pla, seedH);
-      if (!hs.length) continue;
-      const lo = Math.min(...hs);
+      // Keep only road-band hits; drop tree tops / roofs
+      const roadHits = hs.filter((h) => h >= bandLo && h <= bandHi);
+      if (!roadHits.length) continue;
+      const lo = Math.min(...roadHits);
       if (best == null || lo < best) best = lo;
     }
-    return best;
+    return best; // null ⇒ overhang with no asphalt in mesh → interpolate
   }
 
   function pathNormals(i) {
@@ -510,24 +511,43 @@ async function runDrive(track, creds) {
     }
 
     const hitCount = raw.reduce((nHit, h) => nHit + (h != null ? 1 : 0), 0);
+
+    // Pass 1: drop residual spikes vs local lower-quartile (trees that snuck in)
+    const win = 10;
+    for (let i = 0; i < n; i++) {
+      if (raw[i] == null) continue;
+      const lo = Math.max(0, i - win);
+      const hi = Math.min(n - 1, i + win);
+      const vals = [];
+      for (let j = lo; j <= hi; j++) {
+        if (raw[j] != null) vals.push(raw[j]);
+      }
+      if (vals.length < 3) continue;
+      vals.sort((a, b) => a - b);
+      const q25 = vals[Math.max(0, Math.floor(vals.length * 0.25))];
+      if (raw[i] > q25 + SPIKE_M) raw[i] = null; // tree — gap-fill from asphalt neighbors
+    }
+
     fillNulls(raw);
-    // Still null? seed fallback only if tiles never answered
     for (let i = 0; i < n; i++) {
       if (raw[i] == null) raw[i] = path.pts[i].dem + SEED_OFFSET;
     }
 
-    // Reject canopy spikes: anything far above local median is foliage
+    // Pass 2: hard cap climb rate so a lone canopy hit can't make a ramp
     const cleaned = raw.slice();
-    const win = 7;
-    for (let i = 0; i < n; i++) {
-      const lo = Math.max(0, i - win);
-      const hi = Math.min(n - 1, i + win);
-      const slice = raw.slice(lo, hi + 1).slice().sort((a, b) => a - b);
-      const med = slice[Math.floor(slice.length / 2)];
-      cleaned[i] = raw[i] > med + SPIKE_M ? med : raw[i];
+    for (let i = 1; i < n; i++) {
+      const maxUp = cleaned[i - 1] + MAX_STEP_M;
+      const maxDn = cleaned[i - 1] - MAX_STEP_M * 1.4;
+      if (cleaned[i] > maxUp) cleaned[i] = maxUp;
+      if (cleaned[i] < maxDn) cleaned[i] = maxDn;
+    }
+    // Reverse pass keeps the lower envelope (road) when forward pass climbed a stump
+    for (let i = n - 2; i >= 0; i--) {
+      const maxUp = cleaned[i + 1] + MAX_STEP_M;
+      if (cleaned[i] > maxUp) cleaned[i] = maxUp;
     }
 
-    // Light smooth for driving — same Z for car and yellow line
+    // Pass 3: light smooth — car and yellow line share this Z
     for (let i = 0; i < n; i++) {
       const a = cleaned[Math.max(0, i - 1)];
       const b = cleaned[i];
@@ -540,7 +560,9 @@ async function runDrive(track, creds) {
 
   const tileHits = await settlePathOntoTiles();
   modeLine.textContent =
-    `${label} · ${(track.length_m / 1000).toFixed(2)} km · height=photoreal tiles (${tileHits}/${path.pts.length}) · OSM=XY only`;
+    `${label} · ${(track.length_m / 1000).toFixed(2)} km · height=tiles (${tileHits}/${path.pts.length}) · trees filtered · OSM=XY`;
+  document.getElementById('attribBar').textContent =
+    `Imagery: ${label} · Height: photoreal tiles (trees filtered) · OSM route XY · Cesium`;
 
   viewer.entities.add({
     polyline: {
