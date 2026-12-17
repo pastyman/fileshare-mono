@@ -325,56 +325,44 @@ function buildTerrain() {
 }
 scene.add(buildTerrain());
 
-/** Sidewalk + kerbs using the same miter offsets as the asphalt ribbon. */
+/**
+ * Discrete kerb stones + sidewalk plates along the path.
+ * Avoids continuous miter ribbons that tear at sharp OSM corners.
+ */
 function buildRoadShoulders() {
   const kerbMat = new THREE.MeshStandardMaterial({ color: 0xff5a2e, roughness: 0.55, metalness: 0.08 });
   const walkMat = new THREE.MeshStandardMaterial({ color: 0xb0b4ab, roughness: 0.92, metalness: 0 });
   const group = new THREE.Group();
+  const kerbGeo = new THREE.BoxGeometry(0.45, 0.28, 1.85);
+  const walkGeo = new THREE.BoxGeometry(2.1, 0.1, 1.85);
 
-  const roadEdge = buildMiterRibbon(halfWidth, 0);
-  const kerbEdge = buildMiterRibbon(halfWidth + 0.7, 0);
-  const walkEdge = buildMiterRibbon(halfWidth + 0.7 + 2.2, 0);
+  for (let i = 1; i < centerline.length - 1; i += 1) {
+    const p = centerline[i];
+    const tan = centerline[i + 1].clone().sub(centerline[i - 1]).setY(0);
+    if (tan.lengthSq() < 1e-8) continue;
+    tan.normalize();
+    const n = new THREE.Vector3(-tan.z, 0, tan.x);
+    const yaw = Math.atan2(tan.x, tan.z);
 
-  function bandBetween(innerEdge, outerEdge, topLift, thickness, mat, useLeft) {
-    const inner = useLeft ? innerEdge.left : innerEdge.right;
-    const outer = useLeft ? outerEdge.left : outerEdge.right;
-    const n = inner.length;
-    const v = []; const idx = [];
-    const push = (a, b, c, d) => {
-      const base = v.length / 3;
-      for (const p of [a, b, c, d]) v.push(p.x, p.y, p.z);
-      // Flip winding on the right side so tops face up
-      if (useLeft) idx.push(base, base + 2, base + 1, base + 1, base + 2, base + 3);
-      else idx.push(base, base + 1, base + 2, base + 1, base + 3, base + 2);
-    };
-    for (let i = 0; i < n - 1; i++) {
-      // Outer verts follow terrain so wide miters never float as slabs
-      const yIn0 = centerline[i].y + topLift;
-      const yIn1 = centerline[i + 1].y + topLift;
-      const yOut0 = Math.max(terrainHeight(outer[i].x, outer[i].z) + 0.04, yIn0 - 0.2);
-      const yOut1 = Math.max(terrainHeight(outer[i + 1].x, outer[i + 1].z) + 0.04, yIn1 - 0.2);
-      const a = new THREE.Vector3(inner[i].x, yIn0, inner[i].z);
-      const b = new THREE.Vector3(outer[i].x, yOut0, outer[i].z);
-      const c = new THREE.Vector3(inner[i + 1].x, yIn1, inner[i + 1].z);
-      const d = new THREE.Vector3(outer[i + 1].x, yOut1, outer[i + 1].z);
-      push(a, b, c, d);
-      const a2 = a.clone(); a2.y -= thickness;
-      const b2 = b.clone(); b2.y = Math.min(b.y - thickness, terrainHeight(b.x, b.z) - 0.02);
-      const c2 = c.clone(); c2.y -= thickness;
-      const d2 = d.clone(); d2.y = Math.min(d.y - thickness, terrainHeight(d.x, d.z) - 0.02);
-      push(b, b2, d, d2);
-      push(a2, a, c2, c);
+    for (const side of [-1, 1]) {
+      // Kerb stone flush to asphalt edge, sitting on terrain
+      const kx = p.x + n.x * side * (halfWidth + 0.22);
+      const kz = p.z + n.z * side * (halfWidth + 0.22);
+      const ky = Math.max(p.y + 0.05, terrainHeight(kx, kz)) + 0.14;
+      const kerb = new THREE.Mesh(kerbGeo, kerbMat);
+      kerb.position.set(kx, ky, kz);
+      kerb.rotation.y = yaw;
+      group.add(kerb);
+
+      // Sidewalk plate just beyond kerb
+      const wx = p.x + n.x * side * (halfWidth + 1.45);
+      const wz = p.z + n.z * side * (halfWidth + 1.45);
+      const wy = terrainHeight(wx, wz) + 0.06;
+      const walk = new THREE.Mesh(walkGeo, walkMat);
+      walk.position.set(wx, wy, wz);
+      walk.rotation.y = yaw;
+      group.add(walk);
     }
-    const g = new THREE.BufferGeometry();
-    g.setAttribute('position', new THREE.Float32BufferAttribute(v, 3));
-    g.setIndex(idx);
-    g.computeVertexNormals();
-    group.add(new THREE.Mesh(g, mat));
-  }
-
-  for (const left of [true, false]) {
-    bandBetween(roadEdge, kerbEdge, 0.28, 0.28, kerbMat, left);
-    bandBetween(kerbEdge, walkEdge, 0.16, 0.18, walkMat, left);
   }
   scene.add(group);
 }
