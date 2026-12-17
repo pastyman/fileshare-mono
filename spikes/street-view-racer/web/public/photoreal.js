@@ -497,6 +497,73 @@ async function runDrive(track, creds) {
     },
   });
 
+  // --- Google Maps–style nav minimap (OSM street tiles + route + chevron) ---
+  const miniEl = document.getElementById('minimap');
+  const miniMap = L.map(miniEl, {
+    zoomControl: false,
+    attributionControl: false,
+    dragging: false,
+    scrollWheelZoom: false,
+    doubleClickZoom: false,
+    boxZoom: false,
+    keyboard: false,
+    touchZoom: false,
+    tap: false,
+  }).setView([path.pts[0].lat, path.pts[0].lon], 17);
+
+  L.tileLayer('https://{s}.tile.openstreetmap.fr/osmfr/{z}/{x}/{y}.png', {
+    maxZoom: 19,
+    opacity: 0.95,
+  }).addTo(miniMap);
+
+  const routeLatLngs = path.pts.map((p) => [p.lat, p.lon]);
+  L.polyline(routeLatLngs, {
+    color: '#e8ff47',
+    weight: 5,
+    opacity: 0.92,
+    lineJoin: 'round',
+    lineCap: 'round',
+  }).addTo(miniMap);
+
+  // Progress: dim remaining? keep full loop yellow; mark start with a small ring
+  L.circleMarker(routeLatLngs[0], {
+    radius: 5,
+    color: '#fff',
+    weight: 2,
+    fillColor: '#e8ff47',
+    fillOpacity: 1,
+  }).addTo(miniMap);
+
+  const carIcon = L.divIcon({
+    className: 'mini-car-wrap',
+    html: '<div class="mini-car-chevron" id="miniCarChevron"></div>',
+    iconSize: [28, 28],
+    iconAnchor: [14, 14],
+  });
+  const carMarker = L.marker([path.pts[0].lat, path.pts[0].lon], {
+    icon: carIcon,
+    interactive: false,
+    keyboard: false,
+    zIndexOffset: 1000,
+  }).addTo(miniMap);
+
+  requestAnimationFrame(() => {
+    miniMap.invalidateSize();
+    miniMap.setView([path.pts[0].lat, path.pts[0].lon], 17, { animate: false });
+  });
+
+  let miniChevron = null;
+  function updateMinimap(carLon, carLat, carHeading) {
+    carMarker.setLatLng([carLat, carLon]);
+    miniMap.setView([carLat, carLon], miniMap.getZoom(), { animate: false });
+    if (!miniChevron) miniChevron = document.getElementById('miniCarChevron');
+    if (miniChevron) {
+      // Cesium heading: 0 = north, clockwise. CSS rotate clockwise from up.
+      const deg = (carHeading * 180) / Math.PI;
+      miniChevron.style.transform = `rotate(${deg}deg)`;
+    }
+  }
+
   // --- Arcade drive state (same feel as low-poly) ---
   const keys = new Set();
   let restartQueued = false;
@@ -559,6 +626,7 @@ async function runDrive(track, creds) {
     lapStartedAt = 0;
     lapEl.textContent = '—.—';
     offEl.style.display = 'none';
+    updateMinimap(lon, lat, heading);
     applyCam();
   }
 
@@ -689,6 +757,7 @@ async function runDrive(track, creds) {
     );
 
     applyCam();
+    updateMinimap(lon, lat, heading);
     spdEl.textContent = String(Math.round(Math.abs(speed) * 3.6));
   });
 }

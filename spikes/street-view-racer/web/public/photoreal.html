@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Street View Racer — Photoreal drive</title>
   <link rel="stylesheet" href="https://cesium.com/downloads/cesiumjs/releases/1.134/Build/Cesium/Widgets/widgets.css" />
+  <link rel="stylesheet" href="/vendor/leaflet.css" />
   <style>
     :root {
       --ink: #f2efe6; --muted: #a8b0a4; --panel: rgba(10,14,12,0.82);
@@ -87,6 +88,53 @@
       z-index: 40; background: #07100c; padding: 24px; text-align: center; flex-direction: column; gap: 12px;
     }
     #err a { color: var(--accent); }
+    #minimapWrap {
+      position: fixed; right: 16px; bottom: 28px; z-index: 15;
+      width: min(220px, 42vw); height: min(220px, 42vw);
+      border-radius: 16px; overflow: hidden;
+      border: 1px solid var(--line);
+      box-shadow: 0 10px 28px rgba(0,0,0,0.45);
+      background: #1a2420;
+      pointer-events: auto;
+    }
+    #minimap {
+      position: absolute; inset: 0;
+      width: 100%; height: 100%; background: #1a2420;
+      font: inherit;
+    }
+    #minimap.leaflet-container { background: #1a2420; }
+    #minimap .leaflet-control-attribution { display: none !important; }
+    .mini-car-wrap {
+      width: 28px; height: 28px;
+      display: flex; align-items: center; justify-content: center;
+      background: transparent !important; border: none !important;
+    }
+    .mini-car-chevron {
+      width: 0; height: 0;
+      border-left: 8px solid transparent;
+      border-right: 8px solid transparent;
+      border-bottom: 18px solid #4285f4;
+      filter: drop-shadow(0 1px 2px rgba(0,0,0,0.55));
+      transform-origin: 50% 65%;
+    }
+    #minimapLabel {
+      position: absolute; left: 8px; top: 8px; z-index: 500;
+      font-size: 10px; letter-spacing: 0.08em; text-transform: uppercase;
+      color: #1a2420; background: rgba(255,255,255,0.88);
+      border-radius: 6px; padding: 3px 7px; font-weight: 700;
+      pointer-events: none;
+    }
+    #minimapNorth {
+      position: absolute; right: 8px; top: 8px; z-index: 500;
+      width: 22px; height: 22px; border-radius: 50%;
+      background: rgba(255,255,255,0.92); color: #c62828;
+      font-size: 11px; font-weight: 800; display: flex; align-items: center; justify-content: center;
+      pointer-events: none; box-shadow: 0 1px 3px rgba(0,0,0,0.25);
+    }
+    @media (max-width: 640px) {
+      #minimapWrap { width: 148px; height: 148px; right: 10px; bottom: 26px; }
+      #hint { max-width: calc(100% - 170px); }
+    }
   </style>
 </head>
 <body>
@@ -108,6 +156,11 @@
   <div id="hint">
     <kbd>W</kbd><kbd>S</kbd> throttle · <kbd>A</kbd><kbd>D</kbd> steer · <kbd>Space</kbd> brake ·
     <kbd>C</kbd> camera · <kbd>R</kbd> restart · <kbd>K</kbd> keys
+  </div>
+  <div id="minimapWrap" aria-label="Navigation minimap">
+    <div id="minimap"></div>
+    <div id="minimapLabel">Map</div>
+    <div id="minimapNorth" title="North">N</div>
   </div>
   <div id="attribBar">Imagery: Google Photorealistic 3D Tiles (streamed) · Drive path: © OpenStreetMap · Cesium</div>
   <div id="offtrack">OFF TRACK — RETURN</div>
@@ -140,6 +193,7 @@
   <div id="err"></div>
 
   <script src="https://cesium.com/downloads/cesiumjs/releases/1.134/Build/Cesium/Cesium.js"></script>
-  <script type="module" src="/photoreal.js?v=15"></script>
+  <script src="/vendor/leaflet.js"></script>
+  <script type="module" src="/photoreal.js?v=16"></script>
 </body>
 </html>
