@@ -120,10 +120,11 @@
         Prefer a Cesium ion token with Photorealistic 3D Tiles. A Google Maps key only works if
         Map Tiles API is enabled and this site is an allowed HTTP referrer. Stream only — no offline bake.
       </p>
+      <p id="gateErr" class="note" style="display:none;color:var(--warn);margin-top:10px"></p>
       <label for="ionIn">Cesium ion access token</label>
-      <input id="ionIn" type="password" autocomplete="off" placeholder="eyJ…" />
+      <input id="ionIn" type="password" autocomplete="off" spellcheck="false" placeholder="eyJ…" />
       <label for="googleIn">Google Maps API key (optional if ion works)</label>
-      <input id="googleIn" type="password" autocomplete="off" placeholder="AIza…" />
+      <input id="googleIn" type="password" autocomplete="off" spellcheck="false" placeholder="AIza…" />
       <div class="row">
         <button type="button" class="primary" id="saveKeys">Save &amp; load tiles</button>
         <button type="button" id="skipKeys">Use low-poly drive instead</button>
@@ -139,6 +140,6 @@
   <div id="err"></div>
 
   <script src="https://cesium.com/downloads/cesiumjs/releases/1.134/Build/Cesium/Cesium.js"></script>
-  <script type="module" src="/photoreal.js?v=4"></script>
+  <script type="module" src="/photoreal.js?v=5"></script>
 </body>
 </html>

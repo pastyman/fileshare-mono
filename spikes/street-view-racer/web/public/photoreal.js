@@ -13,11 +13,42 @@ const countdownEl = document.getElementById('countdown');
 const camBadge = document.getElementById('camBadge');
 const ionIn = document.getElementById('ionIn');
 const googleIn = document.getElementById('googleIn');
+const gateErr = document.getElementById('gateErr');
+
+/** @type {import('cesium').Viewer | null} */
+let activeViewer = null;
 
 function fail(msg) {
   errEl.style.display = 'flex';
   errEl.innerHTML = `${msg}<br/><a href="./index.html">Plan a route</a>`;
   throw new Error(msg);
+}
+
+function showGateError(msg) {
+  if (gateErr) {
+    gateErr.style.display = 'block';
+    gateErr.textContent = msg;
+  }
+  modeLine.textContent = msg;
+  modeLine.style.color = 'var(--warn)';
+}
+
+function clearGateError() {
+  if (gateErr) {
+    gateErr.style.display = 'none';
+    gateErr.textContent = '';
+  }
+}
+
+function destroyViewer() {
+  try {
+    activeViewer?.destroy?.();
+  } catch {
+    /* ignore */
+  }
+  activeViewer = null;
+  const el = document.getElementById('cesiumContainer');
+  if (el) el.innerHTML = '';
 }
 
 /** @returns {Promise<{name:string, half_width_m:number, centerline_lonlat:number[], length_m?:number}>} */
@@ -171,10 +202,17 @@ async function addTileset(viewer, tileset, label) {
 async function ensureTileset(viewer, creds) {
   const errors = [];
 
-  // Prefer Cesium ion first. Setting GoogleMaps.defaultApiKey forces a direct
-  // tile.googleapis.com request; hosted keys often 403 (Map Tiles API / referrer).
+  // Prefer Cesium ion and never set GoogleMaps.defaultApiKey first — that forces
+  // tile.googleapis.com and often 403s on referrer-restricted browser keys.
   if (creds.ion) {
     Cesium.Ion.defaultAccessToken = creds.ion;
+    try {
+      const tileset = await Cesium.Cesium3DTileset.fromIonAssetId(2275207);
+      return addTileset(viewer, tileset, 'Cesium ion Photorealistic 3D Tiles (streamed)');
+    } catch (err) {
+      console.warn('Ion asset 2275207 failed:', err);
+      errors.push('Cesium ion asset 2275207 failed (enable Photorealistic 3D Tiles on the token)');
+    }
     try {
       const tileset = await Cesium.createGooglePhotorealistic3DTileset({
         onlyUsingWithGoogleGeocoder: true,
@@ -182,19 +220,11 @@ async function ensureTileset(viewer, creds) {
       return addTileset(viewer, tileset, 'Google Photorealistic 3D Tiles via Cesium ion (streamed)');
     } catch (err) {
       console.warn('ion createGooglePhotorealistic3DTileset failed:', err);
-      errors.push('Cesium ion Google Photorealistic tileset failed');
-    }
-    try {
-      const tileset = await Cesium.Cesium3DTileset.fromIonAssetId(2275207);
-      return addTileset(viewer, tileset, 'Cesium ion Photorealistic 3D Tiles (streamed)');
-    } catch (err) {
-      console.warn('Ion asset 2275207 failed:', err);
-      errors.push('Cesium ion asset 2275207 failed');
+      errors.push('Cesium ion Google Photorealistic helper failed');
     }
   }
 
   if (creds.google) {
-    Cesium.GoogleMaps.defaultApiKey = creds.google;
     try {
       const tileset = await Cesium.createGooglePhotorealistic3DTileset({
         key: creds.google,
@@ -204,7 +234,7 @@ async function ensureTileset(viewer, creds) {
     } catch (err) {
       console.warn('Google Map Tiles API tileset failed:', err);
       errors.push(
-        'Google Map Tiles API 403 — enable Map Tiles API / Photorealistic 3D Tiles and allow this site as an HTTP referrer',
+        'Google Map Tiles API failed — enable Map Tiles API and allow this site as an HTTP referrer',
       );
     }
   }
@@ -224,8 +254,18 @@ async function boot() {
   const needGate = !creds.ion && !creds.google;
 
   const startWithCreds = async (c) => {
+    clearGateError();
     gateEl.style.display = 'none';
-    await runDrive(track, c);
+    destroyViewer();
+    try {
+      await runDrive(track, c);
+    } catch (e) {
+      console.error(e);
+      destroyViewer();
+      gateEl.style.display = 'flex';
+      showGateError(e.message || String(e));
+      throw e;
+    }
   };
 
   document.getElementById('saveKeys').onclick = async () => {
@@ -234,10 +274,8 @@ async function boot() {
     saveLocalCredentials({ ion, google });
     try {
       await startWithCreds({ ion, google });
-    } catch (e) {
-      gateEl.style.display = 'flex';
-      modeLine.textContent = e.message;
-      modeLine.style.color = 'var(--warn)';
+    } catch {
+      /* gate error already shown */
     }
   };
   document.getElementById('skipKeys').onclick = () => {
@@ -266,11 +304,8 @@ async function boot() {
 
   try {
     await startWithCreds(creds);
-  } catch (e) {
-    console.error(e);
-    gateEl.style.display = 'flex';
-    modeLine.textContent = e.message;
-    modeLine.style.color = 'var(--warn)';
+  } catch {
+    /* gate error already shown */
   }
 }
 
@@ -281,6 +316,7 @@ async function runDrive(track, creds) {
   // globe:false is required for global Photorealistic 3D Tiles — keeping a
   // hidden globe + skyAtmosphere triggers setDynamicLighting crashes.
   // Google Photorealistic tiles legally require the Google geocoder type.
+  destroyViewer();
   const googleGeocode = Cesium.IonGeocodeProviderType?.GOOGLE;
   const viewer = new Cesium.Viewer('cesiumContainer', {
     animation: false,
@@ -300,6 +336,7 @@ async function runDrive(track, creds) {
     skyAtmosphere: false,
     baseLayer: false,
   });
+  activeViewer = viewer;
   viewer.scene.backgroundColor = Cesium.Color.fromCssColorString('#6f93a8');
   viewer.shadows = false;
   viewer.scene.fog.enabled = false;

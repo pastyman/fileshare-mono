@@ -197,4 +197,6 @@ document.getElementById('lowPolyBtn')?.addEventListener('click', async () => {
   }
 });
 
-setStatus('Click the map to place start (A), then waypoints. Bake opens photoreal drive (streamed 3D Tiles).');
+setStatus(
+  'Click the map for start (A) + waypoints. Photoreal needs a Cesium ion token (App Secret). Low-poly works offline.',
+);
