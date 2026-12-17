@@ -603,36 +603,29 @@ async function runDrive(track, creds) {
 
   function applyCam() {
     const mode = CAM_MODES[camMode];
-    // Release any previous lookAt lock before free setView (cabin)
     viewer.camera.lookAtTransform(Cesium.Matrix4.IDENTITY);
 
-    if (mode === 'cabin') {
-      const mLat = 111320;
-      const mLon = 111320 * Math.cos(Cesium.Math.toRadians(lat));
-      const eyeLon = lon - (Math.sin(heading) * 0.35) / mLon;
-      const eyeLat = lat - (Math.cos(heading) * 0.35) / mLat;
-      const eye = Cesium.Cartesian3.fromDegrees(eyeLon, eyeLat, elev + 1.35);
-      viewer.camera.setView({
-        destination: eye,
-        orientation: {
-          heading,
-          pitch: Cesium.Math.toRadians(-3),
-          roll: 0,
-        },
-      });
-      return;
-    }
-
-    // lookAt HPR heading is offset direction from target → camera.
-    // Put the camera behind the car (heading + π), looking down at it.
-    const pos = Cesium.Cartesian3.fromDegrees(lon, lat, elev + 0.9);
-    const behind = heading + Math.PI;
-    const hpr = new Cesium.HeadingPitchRange(
-      behind,
-      mode === 'chase' ? Cesium.Math.toRadians(-22) : Cesium.Math.toRadians(-12),
-      mode === 'chase' ? 16 : 5.5,
-    );
-    viewer.camera.lookAt(pos, hpr);
+    const mLat = 111320;
+    const mLon = 111320 * Math.cos(Cesium.Math.toRadians(lat));
+    // Always place the eye behind the car and look along heading (W = into view).
+    const back =
+      mode === 'chase' ? 14 :
+      mode === 'hood' ? 4.2 :
+      0.4;
+    const eyeH =
+      mode === 'chase' ? elev + 4.8 :
+      mode === 'hood' ? elev + 2.2 :
+      elev + 1.35;
+    const pitch =
+      mode === 'chase' ? Cesium.Math.toRadians(-18) :
+      mode === 'hood' ? Cesium.Math.toRadians(-10) :
+      Cesium.Math.toRadians(-4);
+    const eyeLon = lon - (Math.sin(heading) * back) / mLon;
+    const eyeLat = lat - (Math.cos(heading) * back) / mLat;
+    viewer.camera.setView({
+      destination: Cesium.Cartesian3.fromDegrees(eyeLon, eyeLat, eyeH),
+      orientation: { heading, pitch, roll: 0 },
+    });
   }
 
   resetCar();
@@ -651,6 +644,8 @@ async function runDrive(track, creds) {
       void runCountdown();
     }
 
+    // A/left = +1 (same as low-poly). Camera looks along heading, so left turn
+    // must decrease Cesium heading (clockwise-from-north).
     const throttle = (keys.has('KeyW') || keys.has('ArrowUp') ? 1 : 0)
       - (keys.has('KeyS') || keys.has('ArrowDown') ? 1 : 0);
     const steerInput = (keys.has('KeyA') || keys.has('ArrowLeft') ? 1 : 0)
@@ -671,8 +666,6 @@ async function runDrive(track, creds) {
       speed -= Math.sign(speed) * (2 + Math.abs(speed) * 0.05) * rawDt;
     }
     const steerEff = steer * (1 / (1 + (Math.abs(speed) / maxSpeed) * 1.4));
-    // Cesium heading increases clockwise; same steer sign as Three.js yaw would
-    // turn the wrong way here, so subtract.
     if (Math.abs(speed) > 0.4) {
       heading -= (speed / WHEELBASE) * Math.tan(steerEff) * rawDt;
     }
