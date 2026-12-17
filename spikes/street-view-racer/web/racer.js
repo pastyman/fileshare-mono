@@ -100,13 +100,16 @@ function projectToPath(p, preferT = null) {
         idx: i,
         point,
         tangent,
+        normal: normal.clone(),
         lateral,
       };
     }
   }
   return best || {
     dist: 0, t: 0, idx: 0, point: centerline[0].clone(),
-    tangent: new THREE.Vector3(0, 0, 1), lateral: 0,
+    tangent: new THREE.Vector3(0, 0, 1),
+    normal: new THREE.Vector3(1, 0, 0),
+    lateral: 0,
   };
 }
 
@@ -558,28 +561,209 @@ function buildCityBlocks() {
 }
 buildCityBlocks();
 
+/**
+ * Arcade GT coupe — exterior shell + cockpit interior for cabin cam.
+ * Front wheels are separate groups so steer yaw can turn them.
+ */
 function makeCar() {
   const g = new THREE.Group();
-  const bodyMat = new THREE.MeshStandardMaterial({ color: 0xd6ff3d, roughness: 0.45, metalness: 0.2 });
-  const dark = new THREE.MeshStandardMaterial({ color: 0x141816, roughness: 0.35, metalness: 0.4 });
-  const body = new THREE.Mesh(new THREE.BoxGeometry(1.7, 0.42, 3.4), bodyMat);
-  body.position.y = 0.42;
-  g.add(body);
-  const nose = new THREE.Mesh(new THREE.BoxGeometry(1.5, 0.28, 0.7), bodyMat);
-  nose.position.set(0, 0.38, 1.55);
-  g.add(nose);
-  const cabin = new THREE.Mesh(new THREE.BoxGeometry(1.4, 0.42, 1.5), dark);
-  cabin.position.set(0, 0.78, -0.15);
-  g.add(cabin);
-  const wing = new THREE.Mesh(new THREE.BoxGeometry(1.9, 0.08, 0.35), dark);
-  wing.position.set(0, 0.72, -1.55);
-  g.add(wing);
-  for (const [x, z] of [[-0.75, 1.05], [0.75, 1.05], [-0.75, -1.15], [0.75, -1.15]]) {
-    const wheel = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.32, 0.28, 12), dark);
-    wheel.rotation.z = Math.PI / 2;
-    wheel.position.set(x, 0.32, z);
-    g.add(wheel);
+  const paint = new THREE.MeshStandardMaterial({
+    color: 0xc8e84a, roughness: 0.32, metalness: 0.55,
+  });
+  const paintDark = new THREE.MeshStandardMaterial({
+    color: 0x1a1f18, roughness: 0.4, metalness: 0.5,
+  });
+  const glass = new THREE.MeshStandardMaterial({
+    color: 0x7aa0b0, roughness: 0.08, metalness: 0.85,
+    transparent: true, opacity: 0.55, side: THREE.DoubleSide,
+  });
+  const rubber = new THREE.MeshStandardMaterial({ color: 0x111111, roughness: 0.9, metalness: 0.05 });
+  const chrome = new THREE.MeshStandardMaterial({ color: 0xd8dde0, roughness: 0.25, metalness: 0.9 });
+  const lightFront = new THREE.MeshStandardMaterial({
+    color: 0xfff2c8, emissive: 0xffe6a0, emissiveIntensity: 0.55, roughness: 0.35, metalness: 0.2,
+  });
+  const lightRear = new THREE.MeshStandardMaterial({
+    color: 0xff2a2a, emissive: 0xaa0000, emissiveIntensity: 0.4, roughness: 0.45, metalness: 0.2,
+  });
+  const cabinTrim = new THREE.MeshStandardMaterial({ color: 0x3a4240, roughness: 0.75, metalness: 0.1 });
+  const seatMat = new THREE.MeshStandardMaterial({ color: 0x4a3838, roughness: 0.85, metalness: 0.05 });
+
+  const exterior = new THREE.Group();
+  exterior.name = 'exterior';
+  g.add(exterior);
+
+  // Lower body / sill
+  const hull = new THREE.Mesh(new THREE.BoxGeometry(1.85, 0.38, 4.05), paint);
+  hull.position.set(0, 0.48, 0.05);
+  exterior.add(hull);
+  // Nose taper
+  const nose = new THREE.Mesh(new THREE.BoxGeometry(1.7, 0.3, 0.85), paint);
+  nose.position.set(0, 0.46, 1.85);
+  exterior.add(nose);
+  const bumper = new THREE.Mesh(new THREE.BoxGeometry(1.78, 0.22, 0.35), paintDark);
+  bumper.position.set(0, 0.34, 2.25);
+  exterior.add(bumper);
+  // Hood
+  const hood = new THREE.Mesh(new THREE.BoxGeometry(1.72, 0.08, 1.35), paint);
+  hood.position.set(0, 0.7, 1.15);
+  hood.rotation.x = -0.06;
+  exterior.add(hood);
+  // Boot
+  const boot = new THREE.Mesh(new THREE.BoxGeometry(1.7, 0.12, 0.85), paint);
+  boot.position.set(0, 0.72, -1.55);
+  exterior.add(boot);
+  // Rear bumper
+  const rearBump = new THREE.Mesh(new THREE.BoxGeometry(1.78, 0.22, 0.32), paintDark);
+  rearBump.position.set(0, 0.34, -2.05);
+  exterior.add(rearBump);
+  // Cabin roof shell (hidden in interior cam)
+  const roof = new THREE.Mesh(new THREE.BoxGeometry(1.55, 0.08, 1.55), paint);
+  roof.position.set(0, 1.28, -0.15);
+  roof.name = 'roof';
+  exterior.add(roof);
+  // A/C pillars
+  for (const sx of [-1, 1]) {
+    const pillar = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.55, 0.12), paintDark);
+    pillar.position.set(sx * 0.72, 1.0, 0.55);
+    pillar.rotation.x = 0.35;
+    exterior.add(pillar);
+    const rearPillar = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.55, 0.18), paintDark);
+    rearPillar.position.set(sx * 0.7, 1.0, -0.85);
+    rearPillar.rotation.x = -0.25;
+    exterior.add(rearPillar);
   }
+  // Glass
+  const windscreen = new THREE.Mesh(new THREE.BoxGeometry(1.5, 0.55, 0.06), glass);
+  windscreen.position.set(0, 1.02, 0.62);
+  windscreen.rotation.x = -0.55;
+  windscreen.name = 'windscreen';
+  exterior.add(windscreen);
+  const rearGlass = new THREE.Mesh(new THREE.BoxGeometry(1.45, 0.45, 0.06), glass);
+  rearGlass.position.set(0, 1.05, -0.95);
+  rearGlass.rotation.x = 0.45;
+  exterior.add(rearGlass);
+  for (const sx of [-1, 1]) {
+    const side = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.42, 1.2), glass);
+    side.position.set(sx * 0.78, 0.98, -0.1);
+    exterior.add(side);
+  }
+  // Lights
+  for (const sx of [-1, 1]) {
+    const hl = new THREE.Mesh(new THREE.BoxGeometry(0.35, 0.14, 0.08), lightFront);
+    hl.position.set(sx * 0.55, 0.48, 2.28);
+    exterior.add(hl);
+    const tl = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.12, 0.06), lightRear);
+    tl.position.set(sx * 0.52, 0.52, -2.2);
+    exterior.add(tl);
+    const mirror = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.1, 0.08), chrome);
+    mirror.position.set(sx * 0.95, 0.85, 0.55);
+    exterior.add(mirror);
+  }
+  // Diffuser / exhaust hint
+  const diffuser = new THREE.Mesh(new THREE.BoxGeometry(1.2, 0.08, 0.25), paintDark);
+  diffuser.position.set(0, 0.22, -2.15);
+  exterior.add(diffuser);
+
+  // Wheels — front steer, all spin
+  const wheels = { fl: null, fr: null, rl: null, rr: null };
+  function makeWheel() {
+    const wg = new THREE.Group();
+    const tyre = new THREE.Mesh(new THREE.CylinderGeometry(0.34, 0.34, 0.26, 16), rubber);
+    tyre.rotation.z = Math.PI / 2;
+    wg.add(tyre);
+    const rim = new THREE.Mesh(new THREE.CylinderGeometry(0.2, 0.2, 0.28, 12), chrome);
+    rim.rotation.z = Math.PI / 2;
+    wg.add(rim);
+    return wg;
+  }
+  const trackW = 0.78;
+  const wheelY = 0.34;
+  for (const [key, x, z, steer] of [
+    ['fl', -trackW, 1.25, true],
+    ['fr', trackW, 1.25, true],
+    ['rl', -trackW, -1.25, false],
+    ['rr', trackW, -1.25, false],
+  ]) {
+    const hub = new THREE.Group();
+    hub.position.set(x, wheelY, z);
+    const wh = makeWheel();
+    hub.add(wh);
+    hub.userData.spin = wh;
+    hub.userData.steer = steer;
+    g.add(hub);
+    wheels[key] = hub;
+  }
+
+  // Interior cockpit (cabin cam hides exterior — this must read as a cockpit)
+  const interior = new THREE.Group();
+  interior.name = 'interior';
+  g.add(interior);
+  const dash = new THREE.Mesh(new THREE.BoxGeometry(1.35, 0.22, 0.35), cabinTrim);
+  dash.position.set(0, 0.72, 0.72);
+  interior.add(dash);
+  const dashTop = new THREE.Mesh(new THREE.BoxGeometry(1.3, 0.05, 0.32), cabinTrim);
+  dashTop.position.set(0, 0.86, 0.68);
+  interior.add(dashTop);
+  const cluster = new THREE.Mesh(
+    new THREE.BoxGeometry(0.5, 0.16, 0.03),
+    new THREE.MeshStandardMaterial({ color: 0x102030, emissive: 0x4aa0ff, emissiveIntensity: 1.2 }),
+  );
+  cluster.position.set(-0.22, 0.86, 0.9);
+  interior.add(cluster);
+  const cluster2 = new THREE.Mesh(
+    new THREE.BoxGeometry(0.32, 0.12, 0.03),
+    new THREE.MeshStandardMaterial({ color: 0x102010, emissive: 0xe8ff47, emissiveIntensity: 1.0 }),
+  );
+  cluster2.position.set(0.22, 0.84, 0.9);
+  interior.add(cluster2);
+  // Windscreen frame (A-pillars + header) so cabin isn't a floating void
+  for (const sx of [-1, 1]) {
+    const aPillar = new THREE.Mesh(new THREE.BoxGeometry(0.07, 0.7, 0.07), cabinTrim);
+    aPillar.position.set(sx * 0.7, 1.1, 0.55);
+    aPillar.rotation.x = 0.4;
+    interior.add(aPillar);
+  }
+  const header = new THREE.Mesh(new THREE.BoxGeometry(1.4, 0.06, 0.2), cabinTrim);
+  header.position.set(0, 1.35, 0.35);
+  interior.add(header);
+  const doorL = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.55, 1.4), cabinTrim);
+  doorL.position.set(-0.78, 0.85, -0.1);
+  interior.add(doorL);
+  const doorR = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.55, 1.4), cabinTrim);
+  doorR.position.set(0.78, 0.85, -0.1);
+  interior.add(doorR);
+  // Steering wheel — large enough to read in cabin cam
+  const wheelRoot = new THREE.Group();
+  wheelRoot.position.set(-0.28, 0.88, 0.42);
+  wheelRoot.rotation.x = -0.4;
+  const rimW = new THREE.Mesh(new THREE.TorusGeometry(0.22, 0.03, 8, 24), rubber);
+  rimW.rotation.x = Math.PI / 2;
+  wheelRoot.add(rimW);
+  const spoke = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.025, 0.04), chrome);
+  wheelRoot.add(spoke);
+  const hubW = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.06, 0.05, 10), chrome);
+  hubW.rotation.x = Math.PI / 2;
+  wheelRoot.add(hubW);
+  interior.add(wheelRoot);
+  // Seats
+  for (const sx of [-0.28, 0.28]) {
+    const base = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.14, 0.55), seatMat);
+    base.position.set(sx, 0.52, -0.2);
+    interior.add(base);
+    const back = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.6, 0.12), seatMat);
+    back.position.set(sx, 0.88, -0.48);
+    back.rotation.x = -0.12;
+    interior.add(back);
+  }
+  // Floor + centre console
+  const floor = new THREE.Mesh(new THREE.BoxGeometry(1.45, 0.04, 1.8), cabinTrim);
+  floor.position.set(0, 0.4, -0.1);
+  interior.add(floor);
+  const console_ = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.18, 0.7), cabinTrim);
+  console_.position.set(0.05, 0.55, 0.15);
+  interior.add(console_);
+
+  g.userData = { wheels, steerWheel: wheelRoot, roof, exterior, interior, glass };
   return g;
 }
 const car = makeCar();
@@ -615,14 +799,41 @@ const spawn = track.spawn_position || [0, 23, 0];
 let pos = new THREE.Vector3(spawn[0], spawn[1], spawn[2]);
 let yaw = THREE.MathUtils.degToRad(track.spawn_yaw_degrees || 0);
 let speed = 0;
+let steer = 0; // front wheel angle (rad), A/D
 let progress = 0;
-let lateralOffset = 0; // metres from centerline (rail model)
 let lapStartedAt = 0;
 let bestLap = null;
 let racing = false;
 let crossedOnce = false;
 let camYaw = yaw;
 let shake = 0;
+let wheelSpin = 0;
+const WHEELBASE = 2.5;
+const MAX_STEER = 0.55; // ~31°
+
+const CAM_MODES = ['chase', 'hood', 'cabin'];
+const CAM_LABELS = { chase: 'Chase', hood: 'Hood', cabin: 'Interior' };
+let camMode = 0;
+const camBadge = document.getElementById('camBadge');
+function setCamMode(i) {
+  camMode = ((i % CAM_MODES.length) + CAM_MODES.length) % CAM_MODES.length;
+  const mode = CAM_MODES[camMode];
+  camBadge.innerHTML = `Cam · ${CAM_LABELS[mode]} <kbd style="margin-left:6px;border:1px solid var(--line);padding:0 4px;border-radius:3px;color:var(--ink)">C</kbd>`;
+  // Cabin: hide exterior shell so dash/wheel fill the view; hood hides roof only
+  if (car.userData.exterior) car.userData.exterior.visible = mode !== 'cabin';
+  if (car.userData.roof) car.userData.roof.visible = mode === 'chase';
+  if (car.userData.interior) car.userData.interior.visible = true;
+  applyCamera(true, 0.05);
+}
+setCamMode(0);
+
+addEventListener('keydown', (e) => {
+  if (e.repeat) return;
+  if (e.code === 'KeyC') setCamMode(camMode + 1);
+  if (e.code === 'Digit1') setCamMode(0);
+  if (e.code === 'Digit2') setCamMode(1);
+  if (e.code === 'Digit3') setCamMode(2);
+});
 
 const raycaster = new THREE.Raycaster();
 const down = new THREE.Vector3(0, -1, 0);
@@ -635,32 +846,65 @@ function sampleGround(x, z, fallbackY) {
   return terrainHeight(x, z);
 }
 
-function snapCamera() {
-  const back = new THREE.Vector3(-Math.sin(yaw), 0, -Math.cos(yaw));
-  camera.position.copy(pos).addScaledVector(back, 8.4);
-  camera.position.y = pos.y + 3.6;
-  camYaw = yaw;
-  const look = pos.clone().add(new THREE.Vector3(Math.sin(yaw), 0, Math.cos(yaw)).multiplyScalar(12));
-  look.y = pos.y + 1.2;
+function applyCamera(immediate = false, dtCam = 1 / 60) {
+  const mode = CAM_MODES[camMode];
+  // Place cams in car-local space so they stay locked to the body
+  const localCam = new THREE.Vector3();
+  const localLook = new THREE.Vector3();
+  let fov = 58;
+
+  if (mode === 'cabin') {
+    localCam.set(-0.28, 1.12, -0.15); // driver eye, behind wheel
+    localLook.set(-0.12, 0.92, 12);
+    fov = 72;
+  } else if (mode === 'hood') {
+    localCam.set(0, 0.95, 1.55); // above bonnet, ahead of windscreen
+    localLook.set(0, 0.75, 16);
+    fov = 64;
+  } else {
+    localCam.set(0, 3.4, -8.2 - Math.abs(speed) * 0.06);
+    localLook.set(0, 1.1, 12);
+    fov = 56 + Math.abs(speed) * 0.22;
+  }
+
+  car.updateMatrixWorld(true);
+  const camPos = localCam.clone();
+  const look = localLook.clone();
+  car.localToWorld(camPos);
+  car.localToWorld(look);
+
+  if (shake > 0.05 && mode === 'chase') {
+    camPos.x += (Math.random() - 0.5) * shake * 0.1;
+    camPos.y += (Math.random() - 0.5) * shake * 0.06;
+  }
+
+  if (immediate || mode !== 'chase') {
+    camera.position.copy(camPos);
+  } else {
+    camera.position.lerp(camPos, 1 - Math.exp(-10 * dtCam));
+  }
   camera.lookAt(look);
-  camera.fov = 58;
+  if (immediate || mode !== 'chase') camera.fov = fov;
+  else camera.fov = THREE.MathUtils.damp(camera.fov, fov, 6, dtCam);
   camera.updateProjectionMatrix();
+  camYaw = yaw;
+}
+
+function snapCamera() {
+  applyCamera(true, 0.05);
 }
 
 function reset(withCountdown = true) {
-  pos.set(spawn[0], spawn[1], spawn[2]);
-  const proj = projectToPath(pos);
-  yaw = Math.atan2(proj.tangent.x, proj.tangent.z);
   speed = 0;
+  steer = 0;
   progress = 0;
-  lateralOffset = 0;
   lapStartedAt = 0;
   racing = false;
   crossedOnce = false;
   shake = 0;
+  wheelSpin = 0;
   lapEl.textContent = '—.—';
   offEl.style.display = 'none';
-  // Snap pose onto rails
   {
     const sample = samplePath(0);
     pos.copy(sample.point);
@@ -812,10 +1056,16 @@ function frame(now) {
     - (keys.has('KeyD') || keys.has('ArrowRight') ? 1 : 0);
   const braking = keys.has('Space');
 
-  const maxSpeed = 24;
-  const accel = racing ? 16 : 0;
-  const brake = 38;
-  const drag = 2.2;
+  const maxSpeed = 26;
+  const accel = racing ? 15 : 0;
+  const brake = 36;
+  const drag = 2.0;
+
+  // Bicycle-model steering: turn rate from front-wheel angle
+  const steerTarget = racing ? steerInput * MAX_STEER : 0;
+  const steerResp = 6.5;
+  steer += (steerTarget - steer) * Math.min(1, steerResp * rawDt);
+  if (!steerInput) steer *= Math.exp(-5 * rawDt); // self-centre
 
   if (!racing) {
     speed = THREE.MathUtils.damp(speed, 0, 8, dt);
@@ -826,35 +1076,37 @@ function frame(now) {
     speed += throttle * accel * rawDt;
     speed -= Math.sign(speed) * (drag + Math.abs(speed) * 0.05) * rawDt;
   }
-  speed = THREE.MathUtils.clamp(speed, -6, maxSpeed);
+  // High-speed understeer feel: less max steer authority as speed rises
+  const steerEff = steer * (1 / (1 + (Math.abs(speed) / maxSpeed) * 1.4));
+  if (Math.abs(speed) > 0.4) {
+    yaw += (speed / WHEELBASE) * Math.tan(steerEff) * rawDt;
+  }
+  speed = THREE.MathUtils.clamp(speed, -7, maxSpeed);
 
-  // Rail model: advance along centerline using real elapsed time
-  progress = (progress + (speed * rawDt) / trackLen + 1) % 1;
-  const latRate = 7.5; // m/s of lateral shift at full steer
-  lateralOffset += -steerInput * latRate * rawDt; // A = left (+)
-  const wallHit = Math.abs(lateralOffset) > driveHalf;
+  // Free heading motion (not lane-shift rails)
+  const fwd = new THREE.Vector3(Math.sin(yaw), 0, Math.cos(yaw));
+  pos.addScaledVector(fwd, speed * rawDt);
+
+  // Lap progress + soft road bounds from path projection
+  const proj = projectToPath(pos, progress);
+  progress = proj.t;
+  const lateral = proj.lateral;
+  const wallHit = Math.abs(lateral) > driveHalf;
   if (wallHit) {
-    lateralOffset = THREE.MathUtils.clamp(lateralOffset, -driveHalf, driveHalf);
-    speed *= 0.97;
-    shake = Math.min(1, shake + dt * 4);
+    // Nudge back onto ribbon and scrub speed
+    const nrm = proj.normal || new THREE.Vector3(-proj.tangent.z, 0, proj.tangent.x);
+    const over = Math.abs(lateral) - driveHalf;
+    pos.addScaledVector(nrm, -Math.sign(lateral) * Math.min(over, 4.5 * rawDt));
+    speed *= Math.exp(-1.8 * rawDt);
+    shake = Math.min(1, shake + dt * 5);
   } else {
     shake = Math.max(0, shake - dt * 2.5);
   }
 
-  const sample = samplePath(progress);
-  pos.copy(sample.point).addScaledVector(sample.normal, lateralOffset);
-  const gy = sampleGround(pos.x, pos.z, sample.point.y);
+  const gy = sampleGround(pos.x, pos.z, proj.point.y);
   pos.y = THREE.MathUtils.damp(pos.y, gy + 0.02, 14, dt);
 
-  const desiredYaw = Math.atan2(sample.tangent.x, sample.tangent.z);
-  // Blend a little steer lean into visual yaw
-  const visualYaw = desiredYaw - steerInput * 0.12;
-  let dy = visualYaw - yaw;
-  while (dy > Math.PI) dy -= Math.PI * 2;
-  while (dy < -Math.PI) dy += Math.PI * 2;
-  yaw += dy * Math.min(1, dt * 10);
-
-  offEl.style.display = wallHit && Math.abs(speed) > 8 ? 'block' : 'none';
+  offEl.style.display = wallHit && Math.abs(speed) > 6 ? 'block' : 'none';
 
   if (racing) {
     const lt = currentLapTime(now);
@@ -870,25 +1122,27 @@ function frame(now) {
   }
   prevProgress = progress;
 
+  // Car pose + body lean into turns
   car.position.copy(pos);
-  const lean = THREE.MathUtils.clamp(-steerInput * 0.18 - lateralOffset * 0.02, -0.25, 0.25);
+  const lean = THREE.MathUtils.clamp(-steerEff * 0.55 - (speed * steerEff) * 0.02, -0.22, 0.22);
   car.rotation.set(0, yaw, lean);
 
-  // Camera — stable chase
-  camYaw = THREE.MathUtils.damp(camYaw, yaw, 7, dt);
-  const look = pos.clone().add(new THREE.Vector3(Math.sin(camYaw), 0, Math.cos(camYaw)).multiplyScalar(12));
-  look.y = pos.y + 1.15;
-  const back = new THREE.Vector3(-Math.sin(camYaw), 0, -Math.cos(camYaw));
-  const camPos = pos.clone().addScaledVector(back, 8.2 + Math.abs(speed) * 0.05);
-  camPos.y = pos.y + 3.55;
-  if (shake > 0.05) {
-    camPos.x += (Math.random() - 0.5) * shake * 0.12;
-    camPos.y += (Math.random() - 0.5) * shake * 0.08;
+  // Animate wheels + steering wheel
+  wheelSpin += (speed / 0.34) * rawDt;
+  const wd = car.userData.wheels;
+  if (wd) {
+    for (const key of ['fl', 'fr', 'rl', 'rr']) {
+      const hub = wd[key];
+      if (!hub) continue;
+      hub.rotation.y = hub.userData.steer ? steer : 0;
+      if (hub.userData.spin) hub.userData.spin.rotation.x = wheelSpin;
+    }
   }
-  camera.position.lerp(camPos, 1 - Math.exp(-9 * dt));
-  camera.lookAt(look);
-  camera.fov = THREE.MathUtils.damp(camera.fov, 57 + Math.abs(speed) * 0.28, 5, dt);
-  camera.updateProjectionMatrix();
+  if (car.userData.steerWheel) {
+    car.userData.steerWheel.rotation.z = -steer * 3.2;
+  }
+
+  applyCamera(false, dt);
 
   // Audio
   if (gain && osc && audioCtx) {
