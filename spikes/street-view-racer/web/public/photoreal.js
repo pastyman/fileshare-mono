@@ -162,38 +162,57 @@ function disableDynamicEnvMaps(tileset) {
   }
 }
 
+async function addTileset(viewer, tileset, label) {
+  viewer.scene.primitives.add(tileset);
+  disableDynamicEnvMaps(tileset);
+  return { tileset, label };
+}
+
 async function ensureTileset(viewer, creds) {
-  if (creds.google) {
-    Cesium.GoogleMaps.defaultApiKey = creds.google;
-  }
+  const errors = [];
+
+  // Prefer Cesium ion first. Setting GoogleMaps.defaultApiKey forces a direct
+  // tile.googleapis.com request; hosted keys often 403 (Map Tiles API / referrer).
   if (creds.ion) {
     Cesium.Ion.defaultAccessToken = creds.ion;
-  }
-
-  // Prefer Google Photorealistic helper when either credential exists
-  try {
-    const tileset = await Cesium.createGooglePhotorealistic3DTileset();
-    viewer.scene.primitives.add(tileset);
-    disableDynamicEnvMaps(tileset);
-    return { tileset, label: 'Google Photorealistic 3D Tiles (streamed)' };
-  } catch (err) {
-    console.warn('createGooglePhotorealistic3DTileset failed:', err);
-  }
-
-  // Fallback: Cesium ion asset for Photorealistic 3D Tiles (2275207)
-  if (creds.ion) {
+    try {
+      const tileset = await Cesium.createGooglePhotorealistic3DTileset({
+        onlyUsingWithGoogleGeocoder: true,
+      });
+      return addTileset(viewer, tileset, 'Google Photorealistic 3D Tiles via Cesium ion (streamed)');
+    } catch (err) {
+      console.warn('ion createGooglePhotorealistic3DTileset failed:', err);
+      errors.push('Cesium ion Google Photorealistic tileset failed');
+    }
     try {
       const tileset = await Cesium.Cesium3DTileset.fromIonAssetId(2275207);
-      viewer.scene.primitives.add(tileset);
-      disableDynamicEnvMaps(tileset);
-      return { tileset, label: 'Cesium ion Photorealistic 3D Tiles (streamed)' };
+      return addTileset(viewer, tileset, 'Cesium ion Photorealistic 3D Tiles (streamed)');
     } catch (err) {
       console.warn('Ion asset 2275207 failed:', err);
+      errors.push('Cesium ion asset 2275207 failed');
+    }
+  }
+
+  if (creds.google) {
+    Cesium.GoogleMaps.defaultApiKey = creds.google;
+    try {
+      const tileset = await Cesium.createGooglePhotorealistic3DTileset({
+        key: creds.google,
+        onlyUsingWithGoogleGeocoder: true,
+      });
+      return addTileset(viewer, tileset, 'Google Photorealistic 3D Tiles (streamed)');
+    } catch (err) {
+      console.warn('Google Map Tiles API tileset failed:', err);
+      errors.push(
+        'Google Map Tiles API 403 — enable Map Tiles API / Photorealistic 3D Tiles and allow this site as an HTTP referrer',
+      );
     }
   }
 
   throw new Error(
-    'Could not load Photorealistic 3D Tiles. Check ion token / Google key permissions for Photorealistic 3D Tiles.',
+    errors.length
+      ? errors.join(' · ')
+      : 'Could not load Photorealistic 3D Tiles. Add CESIUM_ION_ACCESS_TOKEN (preferred) or a Google Maps key with Map Tiles API.',
   );
 }
 
@@ -261,11 +280,13 @@ async function runDrive(track, creds) {
 
   // globe:false is required for global Photorealistic 3D Tiles — keeping a
   // hidden globe + skyAtmosphere triggers setDynamicLighting crashes.
+  // Google Photorealistic tiles legally require the Google geocoder type.
+  const googleGeocode = Cesium.IonGeocodeProviderType?.GOOGLE;
   const viewer = new Cesium.Viewer('cesiumContainer', {
     animation: false,
     timeline: false,
     baseLayerPicker: false,
-    geocoder: false,
+    geocoder: googleGeocode || false,
     homeButton: false,
     sceneModePicker: false,
     navigationHelpButton: false,
@@ -282,6 +303,13 @@ async function runDrive(track, creds) {
   viewer.scene.backgroundColor = Cesium.Color.fromCssColorString('#6f93a8');
   viewer.shadows = false;
   viewer.scene.fog.enabled = false;
+  // Keep Google geocoder configured (ToS) but hide the search chrome for drive UI
+  try {
+    const gc = viewer.geocoder?.container || viewer._geocoder?.container;
+    if (gc) gc.style.display = 'none';
+  } catch {
+    /* ignore */
+  }
   if (viewer.scene.atmosphere) {
     try {
       viewer.scene.atmosphere.dynamicLighting = Cesium.DynamicAtmosphereLightingType?.OFF

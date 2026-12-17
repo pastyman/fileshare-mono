@@ -10,7 +10,7 @@ export async function loadTileCredentials() {
   let ion = '';
   let google = '';
   try {
-    const res = await fetch('./api/config');
+    const res = await fetch('/api/config');
     if (res.ok) {
       const cfg = await res.json();
       ion = (cfg.CESIUM_ION_ACCESS_TOKEN || cfg.cesiumIonToken || '').trim();

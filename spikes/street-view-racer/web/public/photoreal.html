@@ -117,8 +117,8 @@
       <div class="eyebrow">Credentials</div>
       <h1 style="font-size:18px;margin:0">Stream photoreal tiles</h1>
       <p class="note" style="margin-top:8px">
-        Needs a Cesium ion token (with Photorealistic 3D Tiles) and/or a Google Maps Platform key
-        with Photorealistic 3D Tiles enabled. Stream only — nothing is baked offline.
+        Prefer a Cesium ion token with Photorealistic 3D Tiles. A Google Maps key only works if
+        Map Tiles API is enabled and this site is an allowed HTTP referrer. Stream only — no offline bake.
       </p>
       <label for="ionIn">Cesium ion access token</label>
       <input id="ionIn" type="password" autocomplete="off" placeholder="eyJ…" />
@@ -139,6 +139,6 @@
   <div id="err"></div>
 
   <script src="https://cesium.com/downloads/cesiumjs/releases/1.134/Build/Cesium/Cesium.js"></script>
-  <script type="module" src="./photoreal.js?v=3"></script>
+  <script type="module" src="/photoreal.js?v=4"></script>
 </body>
 </html>
