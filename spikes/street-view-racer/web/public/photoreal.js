@@ -356,10 +356,78 @@ async function runDrive(track, creds) {
     }
   }
 
-  const { label } = await ensureTileset(viewer, creds);
+  const { label, tileset } = await ensureTileset(viewer, creds);
   document.getElementById('attribBar').textContent =
     `Imagery: ${label} · Drive path: © OpenStreetMap · Collision: OSM+DEM (not tiles) · Cesium`;
   modeLine.textContent = `${label} · ${(track.length_m / 1000).toFixed(2)} km OSM path`;
+
+  // Open-Meteo DEM is orthometric (MSL). Photoreal tiles are ellipsoid height —
+  // in the UK that mismatch buries the car ~40–50 m underground (grid underside).
+  // Clamp path elevations onto the streamed mesh once tiles are nearby.
+  async function alignPathToTileset() {
+    const seed = path.pts[0];
+    viewer.camera.setView({
+      destination: Cesium.Cartesian3.fromDegrees(seed.lon, seed.lat, seed.elev + 900),
+      orientation: {
+        heading: 0,
+        pitch: Cesium.Math.toRadians(-90),
+        roll: 0,
+      },
+    });
+    // Give the tileset a moment to stream the start area
+    await Promise.race([
+      new Promise((resolve) => {
+        if (!tileset?.allTilesLoaded) {
+          resolve();
+          return;
+        }
+        const remove = tileset.allTilesLoaded.addEventListener(() => {
+          remove();
+          resolve();
+        });
+      }),
+      new Promise((r) => setTimeout(r, 3500)),
+    ]);
+    for (let i = 0; i < 20; i++) {
+      await new Promise((r) => requestAnimationFrame(r));
+    }
+
+    const probes = path.pts.map((p) =>
+      Cesium.Cartesian3.fromDegrees(p.lon, p.lat, p.elev + 400),
+    );
+    try {
+      const clamped = await viewer.scene.clampToHeightMostDetailed(probes);
+      let ok = 0;
+      for (let i = 0; i < path.pts.length; i++) {
+        if (!clamped[i]) continue;
+        const c = Cesium.Cartographic.fromCartesian(clamped[i]);
+        if (Number.isFinite(c.height)) {
+          path.pts[i].elev = c.height;
+          ok += 1;
+        }
+      }
+      if (ok < path.pts.length * 0.5) throw new Error('sparse clamp');
+      modeLine.textContent += ' · height clamped to tiles';
+    } catch (err) {
+      console.warn('Tile height clamp failed, applying geoid approx:', err);
+      // Rough UK geoid undulation so we are not under the mesh
+      const GEOID_N = 46;
+      for (const p of path.pts) p.elev += GEOID_N;
+      modeLine.textContent += ' · height +geoid≈46m';
+    }
+  }
+
+  await alignPathToTileset();
+
+  function sampleSurfaceHeight(lon, lat, fallback) {
+    try {
+      const h = viewer.scene.sampleHeight(Cesium.Cartographic.fromDegrees(lon, lat));
+      if (Number.isFinite(h)) return h;
+    } catch {
+      /* ignore */
+    }
+    return fallback;
+  }
 
   // Route ribbon polyline (subtle) so the drive path is visible
   viewer.entities.add({
@@ -443,14 +511,16 @@ async function runDrive(track, creds) {
     lapStartedAt = 0;
     lapEl.textContent = '—.—';
     offEl.style.display = 'none';
-    applyCam(true);
+    elev = sampleSurfaceHeight(lon, lat, elev);
+    applyCam();
   }
 
   async function runCountdown() {
     countdownEl.style.opacity = '1';
     for (const label of ['3', '2', '1', 'GO']) {
       countdownEl.textContent = label;
-      applyCam(true);
+      elev = sampleSurfaceHeight(lon, lat, elev);
+      applyCam();
       await new Promise((r) => setTimeout(r, label === 'GO' ? 400 : 600));
     }
     countdownEl.style.opacity = '0';
@@ -458,52 +528,42 @@ async function runDrive(track, creds) {
     lapStartedAt = performance.now();
   }
 
-  function applyCam(immediate) {
+  function applyCam() {
     const mode = CAM_MODES[camMode];
-    const pos = Cesium.Cartesian3.fromDegrees(lon, lat, elev + 0.8);
-    const hpr = new Cesium.HeadingPitchRange(
-      heading,
-      mode === 'chase' ? Cesium.Math.toRadians(-18) : Cesium.Math.toRadians(-8),
-      mode === 'chase' ? 14 : mode === 'hood' ? 4.5 : 0.15,
-    );
+    // Release any previous lookAt lock before free setView (cabin)
+    viewer.camera.lookAtTransform(Cesium.Matrix4.IDENTITY);
+
     if (mode === 'cabin') {
-      // Eye-height cabin: slight left offset, look along heading
       const mLat = 111320;
       const mLon = 111320 * Math.cos(Cesium.Math.toRadians(lat));
-      const eyeLon = lon - Math.sin(heading) * 0.2 / mLon;
-      const eyeLat = lat - Math.cos(heading) * 0.2 / mLat;
-      const eye = Cesium.Cartesian3.fromDegrees(eyeLon, eyeLat, elev + 1.15);
-      const look = Cesium.Cartesian3.fromDegrees(
-        lon + Math.sin(heading) * 40 / mLon,
-        lat + Math.cos(heading) * 40 / mLat,
-        elev + 1.0,
-      );
+      const eyeLon = lon - (Math.sin(heading) * 0.35) / mLon;
+      const eyeLat = lat - (Math.cos(heading) * 0.35) / mLat;
+      const eye = Cesium.Cartesian3.fromDegrees(eyeLon, eyeLat, elev + 1.35);
       viewer.camera.setView({
         destination: eye,
         orientation: {
           heading,
-          pitch: Cesium.Math.toRadians(-4),
+          pitch: Cesium.Math.toRadians(-6),
           roll: 0,
         },
       });
-      // Refine look
-      viewer.camera.lookAt(look, new Cesium.HeadingPitchRange(heading, Cesium.Math.toRadians(-4), 0.01));
-      viewer.camera.lookAtTransform(Cesium.Matrix4.IDENTITY);
-      viewer.camera.setView({
-        destination: eye,
-        orientation: { heading, pitch: Cesium.Math.toRadians(-5), roll: 0 },
-      });
       return;
     }
-    if (immediate) {
-      viewer.camera.lookAt(pos, hpr);
-    } else {
-      viewer.camera.lookAt(pos, hpr);
-    }
+
+    // lookAt HPR heading is offset direction from target → camera.
+    // Put the camera behind the car (heading + π), looking down at it.
+    const pos = Cesium.Cartesian3.fromDegrees(lon, lat, elev + 0.9);
+    const behind = heading + Math.PI;
+    const hpr = new Cesium.HeadingPitchRange(
+      behind,
+      mode === 'chase' ? Cesium.Math.toRadians(-22) : Cesium.Math.toRadians(-12),
+      mode === 'chase' ? 16 : 5.5,
+    );
+    viewer.camera.lookAt(pos, hpr);
   }
 
   resetCar();
-  applyCam(true);
+  applyCam();
   void runCountdown();
 
   let last = performance.now();
@@ -551,7 +611,8 @@ async function runDrive(track, creds) {
     const proj = projectToPath(path, lon, lat, progress);
     if (proj) {
       progress = proj.t;
-      elev = proj.elev;
+      // Prefer live tile surface height; fall back to clamped path DEM
+      elev = sampleSurfaceHeight(lon, lat, proj.elev);
       const wallHit = Math.abs(proj.lateral) > driveHalf;
       if (wallHit) {
         const over = Math.abs(proj.lateral) - driveHalf;
@@ -586,7 +647,7 @@ async function runDrive(track, creds) {
       new Cesium.HeadingPitchRoll(heading, 0, -steerEff * 0.35),
     );
 
-    applyCam(false);
+    applyCam();
     spdEl.textContent = String(Math.round(Math.abs(speed) * 3.6));
   });
 }
