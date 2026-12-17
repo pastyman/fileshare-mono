@@ -395,23 +395,68 @@ scene.add(buildTerrain());
 // Exact DEM road-bed under asphalt (guarantees land meets track even if
 // the coarse terrain grid misses a corridor sample).
 const roadLift = 0.12;
-const ribbon = buildRibbon(halfWidth, (x, z, py) => terrainHeight(x, z) + roadLift);
-const geom = ribbon.geom;
+
+/** Asphalt as per-segment quads (butt joins) — avoids miter black shards at OSM corners. */
+function buildRoadSegments(halfW, heightFn, material) {
+  const n = centerline.length;
+  const positions = [];
+  const uvs = [];
+  const indices = [];
+  let v = 0;
+  let dist = 0;
+  for (let i = 0; i < n - 1; i++) {
+    const a = pathFrame(i);
+    const b = pathFrame(i + 1);
+    const seg = a.point.distanceTo(b.point);
+    const l0x = a.point.x + a.normal.x * halfW;
+    const l0z = a.point.z + a.normal.z * halfW;
+    const r0x = a.point.x - a.normal.x * halfW;
+    const r0z = a.point.z - a.normal.z * halfW;
+    const l1x = b.point.x + b.normal.x * halfW;
+    const l1z = b.point.z + b.normal.z * halfW;
+    const r1x = b.point.x - b.normal.x * halfW;
+    const r1z = b.point.z - b.normal.z * halfW;
+    const y = (x, z, py) => heightFn(x, z, py);
+    positions.push(
+      l0x, y(l0x, l0z, a.point.y), l0z,
+      r0x, y(r0x, r0z, a.point.y), r0z,
+      l1x, y(l1x, l1z, b.point.y), l1z,
+      r1x, y(r1x, r1z, b.point.y), r1z,
+    );
+    const u0 = dist / 8;
+    const u1 = (dist + seg) / 8;
+    uvs.push(0, u0, 1, u0, 0, u1, 1, u1);
+    indices.push(v, v + 2, v + 1, v + 1, v + 2, v + 3);
+    v += 4;
+    dist += seg;
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  g.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  g.setIndex(indices);
+  g.computeVertexNormals();
+  g.computeBoundingBox();
+  return new THREE.Mesh(g, material);
+}
 
 const roadTex = makeRoadTexture();
 roadTex.repeat.set(1, 1);
-const road = new THREE.Mesh(geom, new THREE.MeshStandardMaterial({
-  map: roadTex,
-  roughness: 0.88,
-  metalness: 0.04,
-  side: THREE.DoubleSide,
-  polygonOffset: true,
-  polygonOffsetFactor: -2,
-  polygonOffsetUnits: -2,
-  depthWrite: true,
-}));
+const road = buildRoadSegments(
+  halfWidth,
+  (x, z) => terrainHeight(x, z) + roadLift,
+  new THREE.MeshStandardMaterial({
+    map: roadTex,
+    roughness: 0.88,
+    metalness: 0.04,
+    side: THREE.DoubleSide,
+    polygonOffset: true,
+    polygonOffsetFactor: -2,
+    polygonOffsetUnits: -2,
+  }),
+);
 road.renderOrder = 2;
 scene.add(road);
+const geom = road.geometry;
 
 // Continuous kerb + sidewalk strips, per-segment so corners don't tear
 const kerbMat = new THREE.MeshStandardMaterial({
@@ -473,13 +518,22 @@ function buildCityBlocks() {
       const h = 7 + rng(seed + 2) * 16;
       const w = 5.5 + rng(seed + 3) * 7;
       const d = 5.5 + rng(seed + 4) * 9;
-      // Sink foundation into land so bases never float over the heightfield
-      const groundY = terrainHeight(bx, bz) - 0.55;
+      // Deep sink + grass plinth so coarse terrain never leaves a float gap
+      const groundY = terrainHeight(bx, bz) - 1.4;
       const mat = mats[Math.floor(rng(seed + 5) * mats.length)];
+      const yaw = Math.atan2(tan.x, tan.z) + (rng(seed + 6) - 0.5) * 0.12;
+
+      const plinth = new THREE.Mesh(
+        new THREE.BoxGeometry(w + 0.6, 2.8, d + 0.6),
+        new THREE.MeshStandardMaterial({ color: 0x3a5540, roughness: 1, metalness: 0 }),
+      );
+      plinth.position.set(bx, groundY + 0.3, bz);
+      plinth.rotation.y = yaw;
+      group.add(plinth);
 
       const body = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
       body.position.set(bx, groundY + h * 0.5, bz);
-      body.rotation.y = Math.atan2(tan.x, tan.z) + (rng(seed + 6) - 0.5) * 0.12;
+      body.rotation.y = yaw;
       group.add(body);
 
       const face = new THREE.Mesh(
