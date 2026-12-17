@@ -228,10 +228,14 @@ async function boot() {
     './drive.html' + (new URLSearchParams(location.search).get('sample') === '1' ? '?sample=1' : '');
 
   addEventListener('keydown', (e) => {
+    const t = e.target;
+    if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable)) return;
     if (e.code === 'KeyK' && !e.repeat) {
       gateEl.style.display = gateEl.style.display === 'flex' ? 'none' : 'flex';
-      ionIn.value = '';
-      googleIn.value = '';
+      if (gateEl.style.display === 'flex') {
+        ionIn.value = '';
+        googleIn.value = '';
+      }
     }
   });
 
@@ -268,7 +272,8 @@ async function runDrive(track, creds) {
     fullscreenButton: false,
     infoBox: false,
     selectionIndicator: false,
-    terrain: false,
+    // Do not pass terrain:false — with globe:false Cesium 1.134 throws
+    // "Cannot set properties of undefined (setting 'terrainProvider')".
     globe: false,
     skyBox: false,
     skyAtmosphere: false,
@@ -316,6 +321,8 @@ async function runDrive(track, creds) {
   const keys = new Set();
   let restartQueued = false;
   addEventListener('keydown', (e) => {
+    const t = e.target;
+    if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable)) return;
     if (e.repeat) return;
     keys.add(e.code);
     if (e.code === 'KeyR') restartQueued = true;
