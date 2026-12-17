@@ -375,12 +375,12 @@ async function runDrive(track, creds) {
   // OSM = XY only. Track + car Z = top of tile road surface (first drill
   // hit in the road band). Never Math.min into the underside. Trees are
   // outside the band / spike-nulled. Smooth must not pull below the sample.
-  const ROAD_CLEARANCE_M = 0.08;
-  const LINE_EPS_M = 0.05; // z-fight only — visually "on" the asphalt
+  const ROAD_CLEARANCE_M = 0.1;
+  const LINE_EPS_M = 0.12; // sit on asphalt without z-fight dips
   const SEED_OFFSET = 45;
   const ROAD_BAND_BELOW = 14;
   const ROAD_BAND_ABOVE = 3.5;
-  const SPIKE_M = 1.8;
+  const SPIKE_M = 1.8; // reject both canopy highs and pit lows vs local median
   const LATERAL_M = 2.6;
 
   for (const p of path.pts) {
@@ -515,7 +515,7 @@ async function runDrive(track, creds) {
     const raw = path.pts.map((p) => p.mesh);
     const hitCount = raw.reduce((nHit, h) => nHit + (h != null ? 1 : 0), 0);
 
-    // Drop canopy that sneaked into the band (spike vs local median)
+    // Drop canopy highs AND pit lows vs local median (V-dips under the road)
     const win = 10;
     for (let i = 0; i < n; i++) {
       if (raw[i] == null) continue;
@@ -528,7 +528,7 @@ async function runDrive(track, creds) {
       if (vals.length < 3) continue;
       vals.sort((a, b) => a - b);
       const med = vals[Math.floor(vals.length / 2)];
-      if (raw[i] > med + SPIKE_M) {
+      if (raw[i] > med + SPIKE_M || raw[i] < med - SPIKE_M) {
         raw[i] = null;
         path.pts[i].mesh = null;
       }
@@ -539,15 +539,56 @@ async function runDrive(track, creds) {
       if (raw[i] == null) raw[i] = path.pts[i].dem + SEED_OFFSET;
     }
 
-    // Tiny smooth, then snap back up to measured mesh — never under the road
+    // Exact road elevation — no smoothing that creates pits
     for (let i = 0; i < n; i++) {
-      const a = raw[Math.max(0, i - 1)];
-      const b = raw[i];
-      const c = raw[Math.min(n - 1, i + 1)];
-      let elev = (a + b * 2 + c) * 0.25;
-      const mesh = path.pts[i].mesh;
-      if (mesh != null && elev < mesh) elev = mesh;
-      path.pts[i].elev = elev;
+      path.pts[i].elev = raw[i];
+    }
+
+    // Fill remaining V-dips: never allow a point below both neighbors
+    for (let pass = 0; pass < 4; pass++) {
+      for (let i = 1; i < n - 1; i++) {
+        const left = path.pts[i - 1].elev;
+        const right = path.pts[i + 1].elev;
+        const floor = Math.min(left, right) - 0.05;
+        if (path.pts[i].elev < floor) {
+          path.pts[i].elev = (left + right) * 0.5;
+        }
+      }
+    }
+
+    // Final raise onto Cesium surface clamp when it looks like asphalt (not canopy)
+    try {
+      const probes = path.pts.map((p) =>
+        Cesium.Cartesian3.fromDegrees(p.lon, p.lat, p.elev + 80),
+      );
+      const clamped = await viewer.scene.clampToHeightMostDetailed(probes, undefined, 0.05);
+      for (let i = 0; i < n; i++) {
+        if (!clamped[i]) continue;
+        const h = Cesium.Cartographic.fromCartesian(clamped[i]).height;
+        if (!Number.isFinite(h)) continue;
+        const seed = path.pts[i].dem + SEED_OFFSET;
+        if (h < seed - ROAD_BAND_BELOW || h > seed + ROAD_BAND_ABOVE) continue; // tree/roof
+        // Sit on the road — raise or snap down only within 1.2m of our sample
+        if (Math.abs(h - path.pts[i].elev) <= 1.2) {
+          path.pts[i].elev = h;
+          path.pts[i].mesh = h;
+        } else if (h > path.pts[i].elev && h <= path.pts[i].elev + 4) {
+          // We were under the visible surface — climb to it
+          path.pts[i].elev = h;
+          path.pts[i].mesh = h;
+        }
+      }
+    } catch (err) {
+      console.warn('clamp raise skipped:', err);
+    }
+
+    // One more pit pass after clamp
+    for (let i = 1; i < n - 1; i++) {
+      const left = path.pts[i - 1].elev;
+      const right = path.pts[i + 1].elev;
+      if (path.pts[i].elev < Math.min(left, right) - 0.05) {
+        path.pts[i].elev = (left + right) * 0.5;
+      }
     }
 
     return hitCount;
