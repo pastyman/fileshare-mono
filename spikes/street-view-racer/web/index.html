@@ -3,64 +3,107 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Street View Racer Spike</title>
+  <title>Street View Racer — Kensington</title>
   <style>
     :root {
-      --ink: #e8ebe6;
-      --muted: #9aa39a;
-      --panel: rgba(12, 18, 14, 0.72);
-      --accent: #c4f04a;
+      --ink: #f2efe6;
+      --muted: #a8b0a4;
+      --panel: rgba(10, 14, 12, 0.78);
+      --line: rgba(242, 239, 230, 0.12);
+      --accent: #e8ff47;
+      --warn: #ff6b4a;
     }
     * { box-sizing: border-box; }
-    html, body { margin: 0; height: 100%; overflow: hidden; background: #0b100e; color: var(--ink);
-      font-family: "Segoe UI", system-ui, sans-serif; }
+    html, body {
+      margin: 0; height: 100%; overflow: hidden;
+      background: #07100c; color: var(--ink);
+      font-family: "Trebuchet MS", "Gill Sans", "Segoe UI", sans-serif;
+    }
     #c { display: block; width: 100%; height: 100%; }
-    #hud {
-      position: fixed; left: 16px; top: 16px; z-index: 2;
-      background: var(--panel); backdrop-filter: blur(8px);
-      border: 1px solid rgba(255,255,255,0.08); border-radius: 10px;
-      padding: 12px 14px; max-width: min(420px, calc(100vw - 32px));
-      line-height: 1.35; font-size: 13px;
+    #top {
+      position: fixed; inset: 16px 16px auto 16px; z-index: 2;
+      display: flex; gap: 12px; align-items: stretch; pointer-events: none;
+      flex-wrap: wrap;
     }
-    #hud h1 { margin: 0 0 6px; font-size: 15px; font-weight: 650; letter-spacing: 0.02em; }
-    #hud .muted { color: var(--muted); }
-    #hud kbd {
-      display: inline-block; padding: 1px 6px; border-radius: 4px;
-      background: rgba(255,255,255,0.08); border: 1px solid rgba(255,255,255,0.12);
-      font-size: 11px;
+    .panel {
+      background: var(--panel); backdrop-filter: blur(10px);
+      border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px;
     }
-    #speed {
+    #brand { min-width: 220px; max-width: 340px; }
+    #brand .eyebrow {
+      font-size: 11px; letter-spacing: 0.14em; text-transform: uppercase;
+      color: var(--accent); font-weight: 700; margin-bottom: 4px;
+    }
+    #brand h1 {
+      margin: 0; font-size: 18px; font-weight: 700; letter-spacing: -0.02em;
+    }
+    #brand p { margin: 6px 0 0; color: var(--muted); font-size: 12px; line-height: 1.4; }
+    #stats {
+      margin-left: auto; display: grid; grid-template-columns: repeat(3, auto); gap: 16px;
+      font-family: "Courier New", "Consolas", monospace; align-items: end;
+    }
+    #stats .label { display: block; font-size: 10px; color: var(--muted); letter-spacing: 0.08em; text-transform: uppercase; margin-bottom: 2px; font-family: "Trebuchet MS", "Gill Sans", sans-serif; }
+    #stats .val { font-size: 22px; font-weight: 700; }
+    #stats .val small { font-size: 12px; font-weight: 500; color: var(--muted); margin-left: 2px; }
+    #hint {
+      position: fixed; left: 16px; bottom: 16px; z-index: 2;
+      font-size: 12px; color: var(--muted); pointer-events: none;
+    }
+    #hint kbd {
+      display: inline-block; padding: 1px 5px; border-radius: 4px;
+      border: 1px solid var(--line); background: rgba(255,255,255,0.06);
+      font-family: "Courier New", monospace; font-size: 11px; color: var(--ink);
+    }
+    #minimap {
       position: fixed; right: 16px; bottom: 16px; z-index: 2;
-      font-variant-numeric: tabular-nums; font-size: 28px; font-weight: 700;
-      background: var(--panel); padding: 10px 14px; border-radius: 10px;
-      border: 1px solid rgba(255,255,255,0.08);
+      width: 200px; height: 200px; border-radius: 14px;
+      border: 1px solid var(--line); background: var(--panel);
+      backdrop-filter: blur(10px);
     }
-    #speed span { color: var(--accent); }
+    #offtrack {
+      position: fixed; left: 50%; top: 28%; transform: translateX(-50%);
+      z-index: 3; display: none; pointer-events: none;
+      font-family: "Courier New", monospace; font-weight: 700;
+      letter-spacing: 0.12em; color: var(--warn); font-size: 14px;
+      text-shadow: 0 2px 12px rgba(0,0,0,0.6);
+    }
     #err {
       position: fixed; inset: 0; display: none; align-items: center; justify-content: center;
-      background: #0b100e; z-index: 10; padding: 24px; text-align: center;
+      background: #07100c; z-index: 10; padding: 24px; text-align: center;
+    }
+    #countdown {
+      position: fixed; inset: 0; display: flex; align-items: center; justify-content: center;
+      z-index: 4; pointer-events: none; font-family: "Courier New", monospace;
+      font-size: 96px; font-weight: 700; color: var(--accent);
+      text-shadow: 0 8px 40px rgba(0,0,0,0.45);
+      opacity: 0; transition: opacity 0.15s;
     }
   </style>
 </head>
 <body>
-  <div id="hud">
-    <h1>Kensington OSM ribbon</h1>
-    <div class="muted">Baked OSM + DEM · no Google Street View bake</div>
-    <div style="margin-top:8px">
-      Drive <kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> / arrows · Brake <kbd>Space</kbd> · Restart <kbd>R</kbd>
+  <div id="top">
+    <div class="panel" id="brand">
+      <div class="eyebrow">Street View Racer · spike</div>
+      <h1>Kensington Gore loop</h1>
+      <p id="attrib">© OpenStreetMap · baked DEM ribbon · no Google bake</p>
     </div>
-    <div class="muted" id="attrib" style="margin-top:8px"></div>
+    <div class="panel" id="stats">
+      <div><span class="label">Speed</span><span class="val"><span id="spd">0</span><small>km/h</small></span></div>
+      <div><span class="label">Lap</span><span class="val" id="lap">—.—</span></div>
+      <div><span class="label">Best</span><span class="val" id="best">—.—</span></div>
+    </div>
   </div>
-  <div id="speed"><span id="spd">0</span> km/h</div>
+  <div id="hint">
+    <kbd>W</kbd><kbd>S</kbd> throttle · <kbd>A</kbd><kbd>D</kbd> lane · <kbd>Space</kbd> brake · <kbd>R</kbd> restart
+  </div>
+  <canvas id="minimap" width="200" height="200" aria-label="Track minimap"></canvas>
+  <div id="offtrack">OFF TRACK — RETURN</div>
+  <div id="countdown"></div>
   <div id="err"></div>
   <canvas id="c"></canvas>
 
   <script type="importmap">
-  {
-    "imports": {
-      "three": "./vendor/three.module.js"
-    }
-  }
+  { "imports": { "three": "./vendor/three.module.js" } }
   </script>
   <script type="module" src="./racer.js"></script>
 </body>
