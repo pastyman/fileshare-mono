@@ -108,6 +108,9 @@ function samplePath(path, t01) {
   const lon = a.lon + (b.lon - a.lon) * local;
   const lat = a.lat + (b.lat - a.lat) * local;
   const elev = a.elev + (b.elev - a.elev) * local;
+  const demA = a.dem ?? a.elev;
+  const demB = b.dem ?? b.elev;
+  const dem = demA + (demB - demA) * local;
   const geodetic = new Cesium.Cartographic(
     Cesium.Math.toRadians(lon),
     Cesium.Math.toRadians(lat),
@@ -123,7 +126,7 @@ function samplePath(path, t01) {
   const heading = Math.atan2(east, north); // 0 = north
   const normalE = -north;
   const normalN = east;
-  return { lon, lat, elev, geodetic, heading, normalE, normalN, t, idx: i };
+  return { lon, lat, elev, dem, geodetic, heading, normalE, normalN, t, idx: i };
 }
 
 function projectToPath(path, lon, lat, preferT) {
@@ -175,6 +178,7 @@ function projectToPath(path, lon, lat, preferT) {
         lon: a.lon + (b.lon - a.lon) * u,
         lat: a.lat + (b.lat - a.lat) * u,
         elev: a.elev + (b.elev - a.elev) * u,
+        dem: (a.dem ?? a.elev) + ((b.dem ?? b.elev) - (a.dem ?? a.elev)) * u,
         heading: Math.atan2(tx, ty),
         normalE: nx, normalN: ny,
       };
@@ -367,15 +371,18 @@ async function runDrive(track, creds) {
     `Imagery: ${label} · Road elev: OSM+DEM grade (no tile/tree heights) · Cesium`;
   modeLine.textContent = `${label} · ${(track.length_m / 1000).toFixed(2)} km OSM path`;
 
-  // --- HARD RULE: never put mesh/DSM height on the drive path ---
-  // Photoreal tiles are a canopy DSM. Overhanging trees often have no road
-  // geometry under them in the mesh, so per-point clamp/drill spikes into
-  // foliage (yellow-line tree jump). Path elev = DEM + one ellipsoid offset,
-  // calibrated only from a tight cluster of clear-road probes.
-  const ROAD_CLEARANCE_M = 0.08;
-  const GEOID_SEED = 40;
-  const BAND_LO = 28;
-  const BAND_HI = 50;
+  // --- Road height: DEM grade + safe geoid (never under tiles, never up trees) ---
+  // Photoreal DSM has canopy with no road under overhangs → per-point mesh
+  // spikes into trees. DEM+offset alone can go underground if calibration
+  // chases low false hits (+33m in UK ≈ under the tiles). Use a UK-safe
+  // geoid floor, median of road-like probes, and live pull-up only onto
+  // road-band mesh (not canopy).
+  const ROAD_CLEARANCE_M = 0.1;
+  const GEOID_SEED = 45;
+  const GEOID_MIN = 42; // UK ellipsoid−MSL floor — below this = under tiles
+  const GEOID_MAX = 52;
+  const BAND_LO = 38; // dem-relative ellipsoid band for asphalt-like hits
+  const BAND_HI = 52;
 
   for (const p of path.pts) {
     p.dem = p.elev;
@@ -388,15 +395,15 @@ async function runDrive(track, creds) {
   function lowestHitInBand(lon, lat, dem) {
     const bandLo = dem + BAND_LO;
     const bandHi = dem + BAND_HI;
-    const above = Cesium.Cartesian3.fromDegrees(lon, lat, dem + 95);
-    const below = Cesium.Cartesian3.fromDegrees(lon, lat, dem + 5);
+    const above = Cesium.Cartesian3.fromDegrees(lon, lat, dem + 100);
+    const below = Cesium.Cartesian3.fromDegrees(lon, lat, dem + 20);
     Cesium.Cartesian3.subtract(below, above, _dir);
     Cesium.Cartesian3.normalize(_dir, _dir);
     _ray.origin = above;
     _ray.direction = _dir;
     let best = null;
     try {
-      const hits = viewer.scene.drillPickFromRay?.(_ray, 20) || [];
+      const hits = viewer.scene.drillPickFromRay?.(_ray, 24) || [];
       for (const hit of hits) {
         if (!hit?.position) continue;
         const h = Cesium.Cartographic.fromCartesian(hit.position).height;
@@ -410,16 +417,16 @@ async function runDrive(track, creds) {
   }
 
   async function calibrateGeoidOffset() {
-    modeLine.textContent = `${label} · calibrating road height (ignoring trees)…`;
+    modeLine.textContent = `${label} · calibrating road height…`;
     const offs = [];
-    const step = Math.max(1, Math.floor(path.pts.length / 36));
+    const step = Math.max(1, Math.floor(path.pts.length / 40));
     for (let i = 0; i < path.pts.length; i += step) {
       const p = path.pts[i];
       viewer.camera.setView({
         destination: Cesium.Cartesian3.fromDegrees(
           p.lon,
           p.lat,
-          p.dem + GEOID_SEED + 200,
+          p.dem + GEOID_SEED + 220,
         ),
         orientation: {
           heading: 0,
@@ -427,22 +434,19 @@ async function runDrive(track, creds) {
           roll: 0,
         },
       });
-      for (let f = 0; f < 6; f++) {
+      for (let f = 0; f < 7; f++) {
         await new Promise((r) => requestAnimationFrame(r));
       }
       const h = lowestHitInBand(p.lon, p.lat, p.dem);
-      if (h != null) offs.push(h - p.dem);
+      if (h == null) continue;
+      const off = h - p.dem;
+      // Keep only asphalt-like offsets; drop underground junk & canopy
+      if (off >= GEOID_MIN - 1 && off <= GEOID_MAX + 1) offs.push(off);
     }
-    if (offs.length < 6) return GEOID_SEED;
+    if (offs.length < 4) return GEOID_SEED;
     offs.sort((a, b) => a - b);
-    // Low cluster ≈ bare asphalt. Anything much higher is canopy/roof.
-    const p20 = offs[Math.max(0, Math.floor(offs.length * 0.2))];
-    const clean = offs.filter((o) => o >= p20 - 1.5 && o <= p20 + 2.5);
-    const pool = clean.length >= 4
-      ? clean
-      : offs.slice(0, Math.max(4, Math.ceil(offs.length * 0.35)));
-    const mid = pool[Math.floor(pool.length / 2)];
-    return Math.min(48, Math.max(32, mid));
+    const mid = offs[Math.floor(offs.length / 2)];
+    return Math.min(GEOID_MAX, Math.max(GEOID_MIN, mid));
   }
 
   function applyDemRoadProfile(geoidM) {
@@ -462,10 +466,20 @@ async function runDrive(track, creds) {
     }
   }
 
+  /** If camera/car slipped under road mesh, climb to asphalt — never to canopy. */
+  function pullUpFromUnderRoad(lon, lat, dem, elev, geoidM) {
+    const h = lowestHitInBand(lon, lat, dem);
+    if (h == null) return elev;
+    const off = h - dem;
+    if (off < GEOID_MIN - 0.5 || off > geoidM + 3.5) return elev;
+    if (h > elev + 0.35) return h;
+    return elev;
+  }
+
   const geoidN = await calibrateGeoidOffset();
   applyDemRoadProfile(geoidN);
   modeLine.textContent =
-    `${label} · ${(track.length_m / 1000).toFixed(2)} km · road=OSM+DEM (+${geoidN.toFixed(1)}m) · trees ignored`;
+    `${label} · ${(track.length_m / 1000).toFixed(2)} km · road=OSM+DEM (+${geoidN.toFixed(1)}m) · no under-tile`;
 
   viewer.entities.add({
     polyline: {
@@ -720,8 +734,10 @@ async function runDrive(track, creds) {
     const proj = projectToPath(path, lon, lat, progress);
     if (proj) {
       progress = proj.t;
-      // DEM road profile only — never tile/tree DSM
+      // DEM road profile; pull up if we slipped under asphalt mesh (not canopy)
       elev = roadElevAtPath(proj);
+      const demHere = proj.dem ?? (proj.elev - geoidN);
+      elev = pullUpFromUnderRoad(lon, lat, demHere, elev, geoidN);
       const wallHit = Math.abs(proj.lateral) > driveHalf;
       if (wallHit) {
         const over = Math.abs(proj.lateral) - driveHalf;
