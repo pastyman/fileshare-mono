@@ -361,14 +361,19 @@ async function runDrive(track, creds) {
     `Imagery: ${label} · Drive path: © OpenStreetMap · Collision: OSM+DEM (not tiles) · Cesium`;
   modeLine.textContent = `${label} · ${(track.length_m / 1000).toFixed(2)} km OSM path`;
 
-  // Open-Meteo DEM is orthometric (MSL). Photoreal tiles are ellipsoid height.
-  // Per-point clampToHeight / sampleHeight latches onto trees & roofs and sends
-  // the car into the sky — use one median geoid-style offset on the DEM instead.
-  async function alignPathToTileset() {
-    const dem0 = path.pts.map((p) => p.elev);
+  // Open-Meteo DEM = MSL; photoreal tiles = ellipsoid. Keep DEM grade, add a
+  // UK geoid seed, then stick the ribbon to the 3D-tile mesh and raycast the car
+  // onto the road (rejecting tree/roof hits above the seed).
+  const GEOID_N = 45;
+  for (const p of path.pts) {
+    p.dem = p.elev;
+    p.elev = p.elev + GEOID_N;
+  }
+
+  async function warmTileset() {
     const seed = path.pts[0];
     viewer.camera.setView({
-      destination: Cesium.Cartesian3.fromDegrees(seed.lon, seed.lat, seed.elev + 900),
+      destination: Cesium.Cartesian3.fromDegrees(seed.lon, seed.lat, seed.elev + 600),
       orientation: {
         heading: 0,
         pitch: Cesium.Math.toRadians(-90),
@@ -388,62 +393,84 @@ async function runDrive(track, creds) {
       }),
       new Promise((r) => setTimeout(r, 2500)),
     ]);
-    for (let i = 0; i < 15; i++) {
+    for (let i = 0; i < 20; i++) {
       await new Promise((r) => requestAnimationFrame(r));
     }
-
-    let offset = 46; // UK geoid undulation fallback (m)
-    try {
-      const step = Math.max(1, Math.floor(path.pts.length / 16));
-      const indices = [];
-      const probes = [];
-      for (let i = 0; i < path.pts.length; i += step) {
-        indices.push(i);
-        // Probe from modestly above DEM so we hit near-road surface first
-        probes.push(Cesium.Cartesian3.fromDegrees(
-          path.pts[i].lon,
-          path.pts[i].lat,
-          dem0[i] + 90,
-        ));
-      }
-      const clamped = await viewer.scene.clampToHeightMostDetailed(probes);
-      const offsets = [];
-      for (let k = 0; k < clamped.length; k++) {
-        if (!clamped[k]) continue;
-        const h = Cesium.Cartographic.fromCartesian(clamped[k]).height;
-        if (!Number.isFinite(h)) continue;
-        const off = h - dem0[indices[k]];
-        // Reject building/tree spikes; keep plausible geoid-range offsets
-        if (off >= 10 && off <= 70) offsets.push(off);
-      }
-      if (offsets.length >= 3) {
-        offsets.sort((a, b) => a - b);
-        offset = offsets[Math.floor(offsets.length / 2)];
-      }
-    } catch (err) {
-      console.warn('Tile offset sample failed, using geoid≈46m:', err);
-    }
-    for (let i = 0; i < path.pts.length; i++) {
-      path.pts[i].elev = dem0[i] + offset;
-    }
-    modeLine.textContent += ` · height +${offset.toFixed(1)}m`;
   }
 
-  await alignPathToTileset();
+  await warmTileset();
+  modeLine.textContent += ` · height ≈DEM+${GEOID_N}m + tile clamp`;
 
-  // Route ribbon polyline (subtle) so the drive path is visible
+  // Route ribbon: clamp to photoreal mesh so it matches the rendered road
+  const routePositions = path.pts.map((p) =>
+    Cesium.Cartesian3.fromDegrees(p.lon, p.lat, p.elev),
+  );
   viewer.entities.add({
     polyline: {
-      positions: path.pts.map((p) => Cesium.Cartesian3.fromDegrees(p.lon, p.lat, p.elev + 0.5)),
-      width: 3,
-      material: Cesium.Color.fromCssColorString('#e8ff47').withAlpha(0.55),
-      clampToGround: false,
+      positions: routePositions,
+      width: 4,
+      material: Cesium.Color.fromCssColorString('#e8ff47').withAlpha(0.7),
+      clampToGround: true,
+      classificationType: Cesium.ClassificationType?.CESIUM_3D_TILE
+        ?? Cesium.ClassificationType?.BOTH
+        ?? 1,
     },
   });
 
+  const _rayScratch = new Cesium.Ray();
+  const _dirScratch = new Cesium.Cartesian3();
+  function roadHeightAt(lon, lat, approx) {
+    const above = Cesium.Cartesian3.fromDegrees(lon, lat, approx + 60);
+    const below = Cesium.Cartesian3.fromDegrees(lon, lat, approx - 30);
+    Cesium.Cartesian3.subtract(below, above, _dirScratch);
+    Cesium.Cartesian3.normalize(_dirScratch, _dirScratch);
+    _rayScratch.origin = above;
+    _rayScratch.direction = _dirScratch;
+
+    const candidates = [];
+    try {
+      if (typeof viewer.scene.drillPickFromRay === 'function') {
+        const hits = viewer.scene.drillPickFromRay(_rayScratch, 10) || [];
+        for (const hit of hits) {
+          if (hit?.position) candidates.push(hit.position);
+        }
+      }
+    } catch {
+      /* ignore */
+    }
+    if (!candidates.length) {
+      try {
+        const hit = viewer.scene.pickFromRay?.(_rayScratch);
+        if (hit?.position) candidates.push(hit.position);
+      } catch {
+        /* ignore */
+      }
+    }
+
+    let best = null;
+    let bestScore = Infinity;
+    for (const pos of candidates) {
+      const h = Cesium.Cartographic.fromCartesian(pos).height;
+      if (!Number.isFinite(h)) continue;
+      // Prefer near DEM+geoid (road); ignore canopy/roof well above seed
+      if (h > approx + 10) continue;
+      if (h < approx - 25) continue;
+      const score = Math.abs(h - approx);
+      if (score < bestScore) {
+        bestScore = score;
+        best = h;
+      }
+    }
+    return best != null ? best : approx;
+  }
+
   const carEntity = viewer.entities.add({
     name: 'car',
-    position: Cesium.Cartesian3.fromDegrees(path.pts[0].lon, path.pts[0].lat, path.pts[0].elev + 0.6),
+    position: Cesium.Cartesian3.fromDegrees(
+      path.pts[0].lon,
+      path.pts[0].lat,
+      roadHeightAt(path.pts[0].lon, path.pts[0].lat, path.pts[0].elev) + 0.6,
+    ),
     box: {
       dimensions: new Cesium.Cartesian3(1.9, 4.2, 1.35),
       material: Cesium.Color.fromCssColorString('#c8e84a'),
@@ -507,7 +534,8 @@ async function runDrive(track, creds) {
     speed = 0;
     steer = 0;
     const s = samplePath(path, 0);
-    lon = s.lon; lat = s.lat; elev = s.elev; heading = s.heading;
+    lon = s.lon; lat = s.lat; heading = s.heading;
+    elev = roadHeightAt(lon, lat, s.elev);
     racing = false;
     crossedOnce = false;
     lapStartedAt = 0;
@@ -613,8 +641,10 @@ async function runDrive(track, creds) {
     const proj = projectToPath(path, lon, lat, progress);
     if (proj) {
       progress = proj.t;
-      // Stick to offset DEM path — do not re-sample tiles (trees/roofs → sky)
-      elev = proj.elev;
+      // Raycast onto photoreal road near DEM+geoid seed (skip tree/roof hits)
+      const sampled = roadHeightAt(lon, lat, proj.elev);
+      // Soft follow — avoid one-frame spikes
+      elev += (sampled - elev) * Math.min(1, 8 * rawDt);
       const wallHit = Math.abs(proj.lateral) > driveHalf;
       if (wallHit) {
         const over = Math.abs(proj.lateral) - driveHalf;
