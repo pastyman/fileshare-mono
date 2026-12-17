@@ -343,7 +343,9 @@ function buildRoadShoulders() {
     const push = (a, b, c, d) => {
       const base = v.length / 3;
       for (const p of [a, b, c, d]) v.push(p.x, p.y, p.z);
-      idx.push(base, base + 2, base + 1, base + 1, base + 2, base + 3);
+      // Flip winding on the right side so tops face up
+      if (useLeft) idx.push(base, base + 2, base + 1, base + 1, base + 2, base + 3);
+      else idx.push(base, base + 1, base + 2, base + 1, base + 3, base + 2);
     };
     for (let i = 0; i < n - 1; i++) {
       // Outer verts follow terrain so wide miters never float as slabs
