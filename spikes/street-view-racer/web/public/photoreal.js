@@ -361,10 +361,11 @@ async function runDrive(track, creds) {
     `Imagery: ${label} · Drive path: © OpenStreetMap · Collision: OSM+DEM (not tiles) · Cesium`;
   modeLine.textContent = `${label} · ${(track.length_m / 1000).toFixed(2)} km OSM path`;
 
-  // Open-Meteo DEM is orthometric (MSL). Photoreal tiles are ellipsoid height —
-  // in the UK that mismatch buries the car ~40–50 m underground (grid underside).
-  // Clamp path elevations onto the streamed mesh once tiles are nearby.
+  // Open-Meteo DEM is orthometric (MSL). Photoreal tiles are ellipsoid height.
+  // Per-point clampToHeight / sampleHeight latches onto trees & roofs and sends
+  // the car into the sky — use one median geoid-style offset on the DEM instead.
   async function alignPathToTileset() {
+    const dem0 = path.pts.map((p) => p.elev);
     const seed = path.pts[0];
     viewer.camera.setView({
       destination: Cesium.Cartesian3.fromDegrees(seed.lon, seed.lat, seed.elev + 900),
@@ -374,7 +375,6 @@ async function runDrive(track, creds) {
         roll: 0,
       },
     });
-    // Give the tileset a moment to stream the start area
     await Promise.race([
       new Promise((resolve) => {
         if (!tileset?.allTilesLoaded) {
@@ -386,48 +386,50 @@ async function runDrive(track, creds) {
           resolve();
         });
       }),
-      new Promise((r) => setTimeout(r, 3500)),
+      new Promise((r) => setTimeout(r, 2500)),
     ]);
-    for (let i = 0; i < 20; i++) {
+    for (let i = 0; i < 15; i++) {
       await new Promise((r) => requestAnimationFrame(r));
     }
 
-    const probes = path.pts.map((p) =>
-      Cesium.Cartesian3.fromDegrees(p.lon, p.lat, p.elev + 400),
-    );
+    let offset = 46; // UK geoid undulation fallback (m)
     try {
-      const clamped = await viewer.scene.clampToHeightMostDetailed(probes);
-      let ok = 0;
-      for (let i = 0; i < path.pts.length; i++) {
-        if (!clamped[i]) continue;
-        const c = Cesium.Cartographic.fromCartesian(clamped[i]);
-        if (Number.isFinite(c.height)) {
-          path.pts[i].elev = c.height;
-          ok += 1;
-        }
+      const step = Math.max(1, Math.floor(path.pts.length / 16));
+      const indices = [];
+      const probes = [];
+      for (let i = 0; i < path.pts.length; i += step) {
+        indices.push(i);
+        // Probe from modestly above DEM so we hit near-road surface first
+        probes.push(Cesium.Cartesian3.fromDegrees(
+          path.pts[i].lon,
+          path.pts[i].lat,
+          dem0[i] + 90,
+        ));
       }
-      if (ok < path.pts.length * 0.5) throw new Error('sparse clamp');
-      modeLine.textContent += ' · height clamped to tiles';
+      const clamped = await viewer.scene.clampToHeightMostDetailed(probes);
+      const offsets = [];
+      for (let k = 0; k < clamped.length; k++) {
+        if (!clamped[k]) continue;
+        const h = Cesium.Cartographic.fromCartesian(clamped[k]).height;
+        if (!Number.isFinite(h)) continue;
+        const off = h - dem0[indices[k]];
+        // Reject building/tree spikes; keep plausible geoid-range offsets
+        if (off >= 10 && off <= 70) offsets.push(off);
+      }
+      if (offsets.length >= 3) {
+        offsets.sort((a, b) => a - b);
+        offset = offsets[Math.floor(offsets.length / 2)];
+      }
     } catch (err) {
-      console.warn('Tile height clamp failed, applying geoid approx:', err);
-      // Rough UK geoid undulation so we are not under the mesh
-      const GEOID_N = 46;
-      for (const p of path.pts) p.elev += GEOID_N;
-      modeLine.textContent += ' · height +geoid≈46m';
+      console.warn('Tile offset sample failed, using geoid≈46m:', err);
     }
+    for (let i = 0; i < path.pts.length; i++) {
+      path.pts[i].elev = dem0[i] + offset;
+    }
+    modeLine.textContent += ` · height +${offset.toFixed(1)}m`;
   }
 
   await alignPathToTileset();
-
-  function sampleSurfaceHeight(lon, lat, fallback) {
-    try {
-      const h = viewer.scene.sampleHeight(Cesium.Cartographic.fromDegrees(lon, lat));
-      if (Number.isFinite(h)) return h;
-    } catch {
-      /* ignore */
-    }
-    return fallback;
-  }
 
   // Route ribbon polyline (subtle) so the drive path is visible
   viewer.entities.add({
@@ -511,7 +513,6 @@ async function runDrive(track, creds) {
     lapStartedAt = 0;
     lapEl.textContent = '—.—';
     offEl.style.display = 'none';
-    elev = sampleSurfaceHeight(lon, lat, elev);
     applyCam();
   }
 
@@ -519,7 +520,6 @@ async function runDrive(track, creds) {
     countdownEl.style.opacity = '1';
     for (const label of ['3', '2', '1', 'GO']) {
       countdownEl.textContent = label;
-      elev = sampleSurfaceHeight(lon, lat, elev);
       applyCam();
       await new Promise((r) => setTimeout(r, label === 'GO' ? 400 : 600));
     }
@@ -543,7 +543,7 @@ async function runDrive(track, creds) {
         destination: eye,
         orientation: {
           heading,
-          pitch: Cesium.Math.toRadians(-6),
+          pitch: Cesium.Math.toRadians(-3),
           roll: 0,
         },
       });
@@ -598,8 +598,10 @@ async function runDrive(track, creds) {
       speed -= Math.sign(speed) * (2 + Math.abs(speed) * 0.05) * rawDt;
     }
     const steerEff = steer * (1 / (1 + (Math.abs(speed) / maxSpeed) * 1.4));
+    // Cesium heading increases clockwise; same steer sign as Three.js yaw would
+    // turn the wrong way here, so subtract.
     if (Math.abs(speed) > 0.4) {
-      heading += (speed / WHEELBASE) * Math.tan(steerEff) * rawDt;
+      heading -= (speed / WHEELBASE) * Math.tan(steerEff) * rawDt;
     }
     speed = Math.max(-7, Math.min(maxSpeed, speed));
 
@@ -611,8 +613,8 @@ async function runDrive(track, creds) {
     const proj = projectToPath(path, lon, lat, progress);
     if (proj) {
       progress = proj.t;
-      // Prefer live tile surface height; fall back to clamped path DEM
-      elev = sampleSurfaceHeight(lon, lat, proj.elev);
+      // Stick to offset DEM path — do not re-sample tiles (trees/roofs → sky)
+      elev = proj.elev;
       const wallHit = Math.abs(proj.lateral) > driveHalf;
       if (wallHit) {
         const over = Math.abs(proj.lateral) - driveHalf;
