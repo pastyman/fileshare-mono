@@ -367,41 +367,50 @@ async function runDrive(track, creds) {
     `Imagery: ${label} · Drive path: © OpenStreetMap · Collision: OSM+DEM (not tiles) · Cesium`;
   modeLine.textContent = `${label} · ${(track.length_m / 1000).toFixed(2)} km OSM path`;
 
-  // --- Cohesive height (one surface) ---
-  // Car + yellow track + tiles must share the same mesh heights.
-  // Snap every path point onto the photoreal tileset, despike tree hits,
-  // then drive/draw on those elevations only (no DEM geoid guesses).
+  // --- Road-only height (ignore trees/roofs) ---
+  // Photoreal clamp hits the first surface from above = often canopy.
+  // Rule: DEM+geoid is the road prior; only accept mesh hits within a few
+  // metres of that prior. Then take a rolling MINIMUM (road envelope).
   const ROAD_CLEARANCE_M = 0.35;
   const GEOID_SEED = 45;
+  const MAX_ABOVE_ROAD_M = 2.5; // taller = tree/roof, reject
+  const MAX_BELOW_ROAD_M = 6;
   for (const p of path.pts) {
     p.dem = p.elev;
-    p.elev = p.dem + GEOID_SEED; // seed until snapped
+    p.elev = p.dem + GEOID_SEED;
   }
 
-  function despikeAndSmoothElev(pts) {
+  function roadPrior(p) {
+    return p.dem + GEOID_SEED;
+  }
+
+  function acceptRoadHeight(h, prior) {
+    return Number.isFinite(h)
+      && h <= prior + MAX_ABOVE_ROAD_M
+      && h >= prior - MAX_BELOW_ROAD_M;
+  }
+
+  function roadEnvelopeSmooth(pts) {
     const n = pts.length;
-    if (n < 5) return;
+    if (n < 3) return;
     const raw = pts.map((p) => p.elev);
+    // Lower envelope along the route — road sits under canopy spikes
+    const eroded = new Array(n);
+    const win = 6;
     for (let i = 0; i < n; i++) {
-      const lo = Math.max(0, i - 4);
-      const hi = Math.min(n - 1, i + 4);
-      const win = [];
-      for (let j = lo; j <= hi; j++) {
-        if (j === i) continue;
-        win.push(raw[j]);
+      let m = raw[i];
+      for (let j = Math.max(0, i - win); j <= Math.min(n - 1, i + win); j++) {
+        if (raw[j] < m) m = raw[j];
       }
-      win.sort((a, b) => a - b);
-      const med = win[Math.floor(win.length / 2)];
-      // Tree/roof spikes sit well above the local road median — pull down
-      if (raw[i] > med + 6) raw[i] = med;
-      if (raw[i] < med - 12) raw[i] = med;
+      eroded[i] = m;
     }
-    // Light smooth so the ribbon and car stay glued as one surface
     for (let i = 0; i < n; i++) {
-      const a = raw[Math.max(0, i - 1)];
-      const b = raw[i];
-      const c = raw[Math.min(n - 1, i + 1)];
-      pts[i].elev = (a + b * 2 + c) * 0.25;
+      const a = eroded[Math.max(0, i - 1)];
+      const b = eroded[i];
+      const c = eroded[Math.min(n - 1, i + 1)];
+      // Never climb back above the road prior + slack
+      const prior = roadPrior(pts[i]);
+      pts[i].elev = Math.min(prior + MAX_ABOVE_ROAD_M, (a + b * 2 + c) * 0.25);
     }
   }
 
@@ -411,7 +420,7 @@ async function runDrive(track, creds) {
     for (let i = 0; i < path.pts.length; i += step) {
       const p = path.pts[i];
       viewer.camera.setView({
-        destination: Cesium.Cartesian3.fromDegrees(p.lon, p.lat, p.dem + GEOID_SEED + 280),
+        destination: Cesium.Cartesian3.fromDegrees(p.lon, p.lat, roadPrior(p) + 200),
         orientation: {
           heading: 0,
           pitch: Cesium.Math.toRadians(-90),
@@ -437,19 +446,19 @@ async function runDrive(track, creds) {
     ]);
   }
 
-  async function snapPathToTileMesh() {
-    modeLine.textContent = `${label} · snapping route to photoreal mesh…`;
+  async function snapPathToRoadOnly() {
+    modeLine.textContent = `${label} · snapping to road (rejecting trees)…`;
     const BATCH = 24;
-    let snapped = 0;
+    let roadHits = 0;
+    let rejected = 0;
     for (let start = 0; start < path.pts.length; start += BATCH) {
       const end = Math.min(path.pts.length, start + BATCH);
       const mid = path.pts[Math.floor((start + end) / 2)];
-      // Keep the batch in view so tiles exist to clamp against
       viewer.camera.setView({
         destination: Cesium.Cartesian3.fromDegrees(
           mid.lon,
           mid.lat,
-          mid.dem + GEOID_SEED + 220,
+          roadPrior(mid) + 160,
         ),
         orientation: {
           heading: 0,
@@ -461,37 +470,44 @@ async function runDrive(track, creds) {
         await new Promise((r) => requestAnimationFrame(r));
       }
 
+      // Probe from just above the road prior so canopy is less dominant,
+      // and keep the pick volume narrow (road centerline only).
       const probes = [];
       for (let i = start; i < end; i++) {
         const p = path.pts[i];
         probes.push(Cesium.Cartesian3.fromDegrees(
           p.lon,
           p.lat,
-          p.dem + GEOID_SEED + 150,
+          roadPrior(p) + 8,
         ));
       }
       try {
-        const clamped = await viewer.scene.clampToHeightMostDetailed(probes, undefined, 0.15);
+        const clamped = await viewer.scene.clampToHeightMostDetailed(probes, undefined, 0.05);
         for (let i = 0; i < clamped.length; i++) {
           const p = path.pts[start + i];
+          const prior = roadPrior(p);
+          p.elev = prior;
           if (!clamped[i]) continue;
           const h = Cesium.Cartographic.fromCartesian(clamped[i]).height;
-          if (!Number.isFinite(h)) continue;
-          p.elev = h;
-          snapped += 1;
+          if (acceptRoadHeight(h, prior)) {
+            p.elev = h;
+            roadHits += 1;
+          } else {
+            rejected += 1;
+          }
         }
       } catch (err) {
         console.warn('clamp batch failed', start, err);
       }
     }
-    despikeAndSmoothElev(path.pts);
-    return snapped;
+    roadEnvelopeSmooth(path.pts);
+    return { roadHits, rejected };
   }
 
   await warmTilesAlongRoute();
-  const snappedN = await snapPathToTileMesh();
+  const { roadHits, rejected } = await snapPathToRoadOnly();
   modeLine.textContent =
-    `${label} · ${(track.length_m / 1000).toFixed(2)} km · mesh-snapped ${snappedN}/${path.pts.length}`;
+    `${label} · ${(track.length_m / 1000).toFixed(2)} km · road hits ${roadHits}, trees ignored ${rejected}`;
 
   // Yellow ribbon uses the SAME snapped elevations as the car (one surface)
   viewer.entities.add({
